@@ -317,15 +317,24 @@ export const XCODE_MISSING_ERROR =
 
 // Memoized result — Xcode CLT presence does not change mid-session in
 // practice, and `xcrun simctl help` adds 50–200 ms per ios_* call without
-// caching. Re-resolve once per process; restart the MCP server after install.
+// caching. A success is kept for the life of the process. A failure is not:
+// one failed probe used to mean "iOS unavailable" until the MCP server was
+// restarted, although the same `xcrun simctl help` answered in under 2 s later
+// in that session (seen 2026-12-08, macOS 27 with Xcode 26.6 and 27.1 installed).
+// It is asked again after SIMCTL_RETRY_MS, so a missing Xcode still costs one
+// probe per window, not one per call.
+const SIMCTL_RETRY_MS = 30_000;
 let simctlAvailableCache: Promise<boolean> | null = null;
+let simctlRetryAt = 0;
 
 /**
- * Check if simctl is available (cached for the lifetime of the process).
+ * Check if simctl is available. A success is cached for the lifetime of the
+ * process; a failure only for SIMCTL_RETRY_MS.
  */
 export async function isSimctlAvailable(): Promise<boolean> {
   if (simctlAvailableCache) return simctlAvailableCache;
-  simctlAvailableCache = (async () => {
+  if (Date.now() < simctlRetryAt) return false;
+  const probe = (async () => {
     try {
       await execFileAsync("xcrun", ["simctl", "help"], { timeout: 5000 });
       return true;
@@ -333,7 +342,13 @@ export async function isSimctlAvailable(): Promise<boolean> {
       return false;
     }
   })();
-  return simctlAvailableCache;
+  simctlAvailableCache = probe;
+  const available = await probe;
+  if (!available && simctlAvailableCache === probe) {
+    simctlAvailableCache = null;
+    simctlRetryAt = Date.now() + SIMCTL_RETRY_MS;
+  }
+  return available;
 }
 
 /**
@@ -341,6 +356,7 @@ export async function isSimctlAvailable(): Promise<boolean> {
  */
 export function resetSimctlAvailableCache(): void {
   simctlAvailableCache = null;
+  simctlRetryAt = 0;
 }
 
 /**
@@ -554,6 +570,155 @@ export async function getActiveOrBootedSimulatorUdid(): Promise<string | null> {
   return getBootedSimulatorUdid();
 }
 
+// ============================================================================
+// Simulators with more than one screen
+// ============================================================================
+
+/**
+ * The iPhone Duo simulator (Xcode 27) has two integrated screens. `simctl io
+ * screenshot` without `--display` captures the primary one, the outer screen,
+ * which is dark while the device is open: every frame came back black, the
+ * pixel diff of every tap read "no change", and the DPR derived from that frame
+ * (2034 / 951) was 2 instead of 3. CoreDevice knows which screen is lit, and
+ * `devicectl device info displays` (Xcode 26.6 and 27.1 both answer it for a
+ * simulator) says so per display; simctl takes the same display id.
+ *
+ * A device is asked once, alongside its first capture, so a one-screen
+ * simulator pays nothing after that. A multi-screen one is asked again at most
+ * every DISPLAY_TTL_MS, because folding it switches screens.
+ */
+export interface SimDisplays {
+  multi: boolean;
+  activeId: number | null;
+  primaryId: number | null;
+}
+
+const DISPLAY_TTL_MS = 3000;
+/** After a failed probe (no devicectl, device shutting down, timeout), ask again after this. */
+const DISPLAY_RETRY_MS = 60_000;
+const DEVICECTL_TIMEOUT = 10_000;
+const displayCache = new Map<string, SimDisplays & { expires: number }>();
+/** The `--display` each device was last captured with (null = simctl's default). */
+const lastCaptureDisplay = new Map<string, number | null>();
+
+/**
+ * Read `devicectl device info displays --json-output` into which integrated
+ * screen is active and which is primary. External displays (AirPlay, CarPlay)
+ * are ignored. Null when the JSON is not what devicectl writes.
+ */
+export function parseSimDisplays(json: string): SimDisplays | null {
+  let displays: unknown;
+  try {
+    displays = JSON.parse(json)?.result?.displays;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(displays)) return null;
+  const integrated = displays.filter(
+    (d): d is { displayId: number; active?: boolean; primary?: boolean } =>
+      !!d &&
+      typeof d.displayId === "number" &&
+      !!d.type &&
+      typeof d.type === "object" &&
+      "integrated" in d.type,
+  );
+  if (integrated.length <= 1) return { multi: false, activeId: null, primaryId: null };
+  return {
+    multi: true,
+    activeId: integrated.find((d) => d.active === true)?.displayId ?? null,
+    primaryId: integrated.find((d) => d.primary === true)?.displayId ?? null,
+  };
+}
+
+async function probeSimDisplays(udid: string): Promise<SimDisplays> {
+  let parsed: SimDisplays | null = null;
+  try {
+    const { stdout } = await execFileAsync(
+      "xcrun",
+      ["devicectl", "device", "info", "displays", "--device", udid, "-q", "--json-output", "/dev/stdout"],
+      { timeout: DEVICECTL_TIMEOUT },
+    );
+    parsed = parseSimDisplays(stdout);
+  } catch {
+    // Treated as one screen, which is simctl's default behaviour.
+  }
+  const result = parsed ?? { multi: false, activeId: null, primaryId: null };
+  const ttl = !parsed ? DISPLAY_RETRY_MS : result.multi ? DISPLAY_TTL_MS : Infinity;
+  displayCache.set(udid, { ...result, expires: Date.now() + ttl });
+  return result;
+}
+
+/** The `--display` value for a capture, or null for simctl's default (primary) screen. */
+function captureDisplayFor(info: SimDisplays): number | null {
+  return info.multi && info.activeId !== null && info.activeId !== info.primaryId
+    ? info.activeId
+    : null;
+}
+
+/**
+ * The lit screen changed (a fold): the DPR, pixel size, root frame and
+ * orientation measured on the old one no longer hold. Without this a tap after
+ * folding converted (168, 1799) px with the open screen's numbers to (85, 915)
+ * pt, off the 466x678 pt outer screen, and AXe refused it.
+ */
+function forgetScreenGeometry(udid: string): void {
+  for (const key of [udid, "__default__"]) {
+    dprCache.delete(key);
+    pixelSizeCache.delete(key);
+    safeAreaTopCache.delete(key);
+  }
+  orientationCache.delete(udid);
+  lastLandscape.delete(udid);
+}
+
+function noteCaptureDisplay(udid: string, display: number | null): void {
+  if (lastCaptureDisplay.has(udid) && lastCaptureDisplay.get(udid) !== display) {
+    forgetScreenGeometry(udid);
+  }
+  lastCaptureDisplay.set(udid, display);
+}
+
+async function simctlCapture(udid: string, outPath: string, display: number | null): Promise<void> {
+  const args = ["simctl", "io", udid, "screenshot"];
+  if (display !== null) args.push(`--display=${display}`);
+  args.push(outPath);
+  await execFileAsync("xcrun", args, { timeout: SIMCTL_TIMEOUT });
+}
+
+/**
+ * `simctl io screenshot` of the screen that is lit. Every simulator capture goes
+ * through here, so the frame, its pixel size and the DPR derived from it all
+ * describe the same screen.
+ */
+export async function captureSimulatorScreen(udid: string, outPath: string): Promise<void> {
+  const cached = displayCache.get(udid);
+  let display: number | null;
+  if (cached && cached.expires > Date.now()) {
+    display = captureDisplayFor(cached);
+    await simctlCapture(udid, outPath, display);
+  } else if (cached?.multi) {
+    // A known multi-screen device: the lit screen may have changed, ask first.
+    display = captureDisplayFor(await probeSimDisplays(udid));
+    await simctlCapture(udid, outPath, display);
+  } else {
+    // First capture of this device (or a retry after a failed probe): learn its
+    // screens alongside the capture, so a one-screen simulator waits for nothing.
+    const [, info] = await Promise.all([
+      simctlCapture(udid, outPath, null),
+      probeSimDisplays(udid),
+    ]);
+    display = captureDisplayFor(info);
+    if (display !== null) await simctlCapture(udid, outPath, display);
+  }
+  noteCaptureDisplay(udid, display);
+}
+
+/** Forget what is known about every device's screens. Test-only. */
+export function resetSimDisplayCache(): void {
+  displayCache.clear();
+  lastCaptureDisplay.clear();
+}
+
 /**
  * Take a screenshot from an iOS simulator
  */
@@ -589,13 +754,7 @@ export async function iosScreenshot(
     const capturePath = defaultScreenshotPath();
 
     const [, { rotation }] = await Promise.all([
-      execFileAsync(
-        "xcrun",
-        ["simctl", "io", targetUdid, "screenshot", capturePath],
-        {
-          timeout: SIMCTL_TIMEOUT,
-        },
-      ),
+      captureSimulatorScreen(targetUdid, capturePath),
       getUiRotation(targetUdid, freshOrientation),
     ]);
     // simctl captures the portrait framebuffer; turn it to the app's frame so
@@ -2299,13 +2458,7 @@ export async function getDevicePixelRatio(
       os.tmpdir(),
       `ios-dpr-screenshot-${timestamp}.png`,
     );
-    await execFileAsync(
-      "xcrun",
-      ["simctl", "io", resolvedUdid, "screenshot", screenshotPath],
-      {
-        timeout: SIMCTL_TIMEOUT,
-      },
-    );
+    await captureSimulatorScreen(resolvedUdid, screenshotPath);
     const metadata = await sharp(screenshotPath).metadata();
     pixelWidth = metadata.width!;
     pixelHeight = metadata.height!;
