@@ -169,7 +169,7 @@ iOS UI automation tools (tap, swipe, text input, accessibility queries) require 
 brew install cameroncooke/axe/axe
 ```
 
-Verify: `axe --version`
+Verify: `axe --version` should print 2.2.0 or later. Older versions fail on newer simulators (1.8.0 on iPhone Duo), and `scan_metro` warns when it finds one; upgrade with `brew upgrade cameroncooke/axe/axe`.
 
 > **Note:** AXe text input only supports US keyboard layout characters.
 

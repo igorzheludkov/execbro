@@ -19,7 +19,7 @@ const guides: Guide[] = [
 
 ## Prerequisites (CRITICAL — install BEFORE using device tools)
 - **iOS UI driver (required for tap, ios_button, and all iOS interaction tools):**
-  - Default: AXe — brew install cameroncooke/axe/axe
+  - Default: AXe 2.2.0 or later — brew install cameroncooke/axe/axe (older versions fail on newer simulators such as iPhone Duo; scan_metro warns when it finds one)
   - Alternative: IDB — brew install idb-companion (set IOS_DRIVER=idb in MCP server env to use it)
   - Without a UI driver, most iOS tools will fail with "not installed" errors
 - **Android:** ADB must be in PATH (comes with Android SDK Platform Tools)
@@ -187,7 +187,7 @@ size in a note when it applies.
 
 ## Prerequisites
 iOS interaction tools (tap, ios_button) require a UI driver:
-- Default: AXe — brew install cameroncooke/axe/axe
+- Default: AXe 2.2.0 or later — brew install cameroncooke/axe/axe
 - Alternative: IDB — brew install idb-companion (set IOS_DRIVER=idb in MCP server env to use it)
 Without a UI driver installed, these tools will fail.
 

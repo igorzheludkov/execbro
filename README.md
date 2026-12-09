@@ -125,7 +125,7 @@ It's one `npm install` plus a single `init()` call in your app's entry file. See
 - Node.js 20.9+
 - React Native app running with Metro bundler
 - **Recommended**: [`execbro-sdk`](#install-the-sdk-recommended) in your app — wires stores and the network layer into the agent for dramatically better debugging (optional; ExecBro works without it)
-- **iOS UI automation**: [AXe CLI](https://github.com/cameroncooke/AXe) (`brew install cameroncooke/axe/axe`, default) or [Facebook IDB](https://fbidb.io/) (`brew install idb-companion`, opt in via `IOS_DRIVER=idb`) — required for tap, swipe, text input, accessibility on iOS Simulator
+- **iOS UI automation**: [AXe CLI](https://github.com/cameroncooke/AXe) (`brew install cameroncooke/axe/axe`, 2.2.0 or later, default) or [Facebook IDB](https://fbidb.io/) (`brew install idb-companion`, opt in via `IOS_DRIVER=idb`) — required for tap, swipe, text input, accessibility on iOS Simulator
 - **Physical iPhone/iPad**: [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) (`pipx install pymobiledevice3`) and a mounted developer disk image; taps also need iOS 27+, pymobiledevice3 11.32.0+, Developer Mode and the Xcode 27 disk image. See [physical iOS setup](docs/setup.md#physical-ios-device)
 - **Optional for offline OCR fallback**: Python 3.6+ (only needed when cloud OCR is unavailable, see [OCR guide](docs/ocr.md))
 
