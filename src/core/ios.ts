@@ -7,6 +7,7 @@ import { getActiveSimulatorUdid } from "./state.js";
 import { notifyDriverMissing } from "./logbox.js";
 import { execFileAsync } from "./exec.js";
 import { EnvironmentError, execFailureMessage, type FailureKind } from "./errors.js";
+import { versionAtLeast } from "./iosPhysical.js";
 
 // simctl command timeout in milliseconds
 const SIMCTL_TIMEOUT = 30000;
@@ -115,11 +116,27 @@ export async function isIdbAvailable(): Promise<boolean> {
  */
 export async function isAxeAvailable(): Promise<boolean> {
   try {
-    await runAxe("--version");
+    const { stdout } = await runAxe("--version");
+    installedAxeVersion = stdout.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? null;
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * AXe 1.8.0 could not drive an iPhone Duo simulator and 2.2.0 could (2026-12-08).
+ * The first working version in between was not bisected, so this is the known-good
+ * one, and an older AXe gets a warning, never a refusal: it still drives ordinary
+ * simulators.
+ */
+export const AXE_MIN_VERSION = "2.2.0";
+let installedAxeVersion: string | null = null;
+
+/** A line to show when the installed AXe is older than the known-good version; null when it is not, or not known yet. */
+export function axeVersionWarning(version: string | null = installedAxeVersion): string | null {
+  if (!version || versionAtLeast(version, AXE_MIN_VERSION)) return null;
+  return `AXe ${version} is older than ${AXE_MIN_VERSION}. Older versions fail on newer simulators (1.8.0 on iPhone Duo). Upgrade with: brew upgrade cameroncooke/axe/axe`;
 }
 
 /**
@@ -155,7 +172,8 @@ function driverFailure(action: string, error: unknown): iOSResult {
   if (/Failed to load essential private frameworks/i.test(`${message}\n${detail}`)) {
     return { success: false, error: `Failed to ${action}: ${AXE_FRAMEWORKS_HINT}\n${detail}`, failureKind: "driver_not_installed" };
   }
-  return { success: false, error: `Failed to ${action}: ${message}` };
+  const outdated = getIosDriver() === "axe" ? axeVersionWarning() : null;
+  return { success: false, error: `Failed to ${action}: ${message}${outdated ? `\n${outdated}` : ""}` };
 }
 
 /**

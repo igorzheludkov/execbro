@@ -34,6 +34,7 @@ import {
     reloadApp,
     connectedApps,
     isUiDriverAvailable,
+    axeVersionWarning,
     getTotalLogCount,
     suppressReconnectionForKey,
     getWebSocketStateName,
@@ -41,6 +42,7 @@ import {
 } from "../core/index.js";
 import type { DeviceInfo, ConnectionGap } from "../core/index.js";
 import { DEVICE_ALL_DESC } from "./_deviceArg.js";
+import { changedSinceLastShown } from "../core/sessionOnce.js";
 import { noAppAttachedMessage, orderAppsOnDevice, findDisconnectedDeviceName, resolveConnectedAppByDevice } from "../core/connection.js";
 import { chromiumScanPorts, isChromiumListing, isChromiumTarget, isPortOpen, otherAppsOnDevice, selectConnectTargets } from "../core/metro.js";
 
@@ -268,6 +270,11 @@ export function registerConnectionTools(server: McpServer): void {
                     results.push("⚠️  WARNING: iOS UI driver is NOT installed. The `tap` tool and other UI-interaction tools will fail.");
                     results.push("   Install the default driver: brew install cameroncooke/axe/axe");
                     results.push("   Alternative: brew install idb-companion (set IOS_DRIVER=idb to use it)");
+                }
+                const outdatedAxe = axeVersionWarning();
+                if (outdatedAxe && changedSinceLastShown("axe-version", outdatedAxe)) {
+                    results.push("");
+                    results.push(`⚠️  ${outdatedAxe}`);
                 }
             }
     

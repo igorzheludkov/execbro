@@ -224,6 +224,7 @@ export {
   // UI driver tools (IDB or AXe)
   isIdbAvailable,
   isAxeAvailable,
+  axeVersionWarning,
   isUiDriverAvailable,
   getUiDriverInstallHint,
   iosTap,
