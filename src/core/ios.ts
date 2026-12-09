@@ -757,8 +757,14 @@ async function syncScreenGeometry(udid: string): Promise<number | null> {
  * through here, so the frame, its pixel size and the DPR derived from it all
  * describe the same screen.
  */
-export async function captureSimulatorScreen(udid: string, outPath: string): Promise<void> {
-  const display = await syncScreenGeometry(udid);
+export async function captureSimulatorScreen(
+  udid: string,
+  outPath: string,
+  // A caller that already settled the screen passes its answer: asking again while
+  // the first devicectl call is in flight waited a second PROBE_WAIT_MS.
+  settledDisplay?: number | null,
+): Promise<void> {
+  const display = settledDisplay !== undefined ? settledDisplay : await syncScreenGeometry(udid);
   const args = ["simctl", "io", udid, "screenshot"];
   if (display !== null) args.push(`--display=${display}`);
   args.push(outPath);
@@ -812,9 +818,9 @@ export async function iosScreenshot(
     // Settle which screen is lit before the rotation is read: after a fold the
     // old screen's root frame is still cached, and getUiRotation, running beside
     // the capture, would turn the new frame by it.
-    await syncScreenGeometry(targetUdid);
+    const display = await syncScreenGeometry(targetUdid);
     const [, { rotation }] = await Promise.all([
-      captureSimulatorScreen(targetUdid, capturePath),
+      captureSimulatorScreen(targetUdid, capturePath, display),
       getUiRotation(targetUdid, freshOrientation),
     ]);
     // simctl captures the portrait framebuffer; turn it to the app's frame so

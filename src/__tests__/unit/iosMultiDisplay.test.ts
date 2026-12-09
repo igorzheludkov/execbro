@@ -183,7 +183,9 @@ describe("capturing the screen that is lit", () => {
         const waited = performance.now() - started;
 
         expect(first.success).toBe(true);
-        expect(waited).toBeLessThan(2500);
+        // One PROBE_WAIT_MS (1 s), not two: iosScreenshot settles the screen and the
+        // capture reuses that answer instead of waiting for devicectl again.
+        expect(waited).toBeLessThan(1500);
         expect(captures.map((c) => c.display)).toEqual([null]);
 
         answer({ stdout: displaysJson(3), stderr: "" });
