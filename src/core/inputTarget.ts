@@ -50,6 +50,7 @@ import type { FailureKind } from "./errors.js";
 import { RN_PRIMITIVES_SRC, GENERIC_COMPONENT_SRC } from "./injectedFilters.js";
 import { FIBER_ROOTS_JS } from "./injected/fiberRoots.js";
 import { SECURE_VALUE_JS } from "./injected/secureValue.js";
+import { VISIBILITY_HELPERS_JS } from "./injected/visibility.js";
 
 export type InputOp =
     | { kind: "find" }
@@ -169,6 +170,7 @@ function prelude(query: InputQuery | undefined): string {
   var hook = global.__REACT_DEVTOOLS_GLOBAL_HOOK__;
   ${FIBER_ROOTS_JS}
   ${SECURE_VALUE_JS}
+  ${VISIBILITY_HELPERS_JS}
   var allRoots = __eb_fiberRoots(true);
   if (allRoots.length === 0) return hook ? { found: false, reason: "no fiber roots", failureKind: "no_fiber_roots" } : { found: false, reason: "no devtools hook", failureKind: "devtools_hook_missing" };
 
@@ -418,15 +420,28 @@ function prelude(query: InputQuery | undefined): string {
   }
 
   var __eb_inputs = [];
+  // Inputs under a hidden scene (a screen kept mounted under a push, an unfocused tab or drawer route), judged by the same predicate get_screen_state prunes with.
+  var __eb_hiddenIn = [];
   for (var k = 0; k < allRoots.length; k++) {
-    (function walk(f, depth) {
+    (function walk(f, depth, hid) {
       if (!f || depth > 600) return;
-      if (HOSTS.indexOf(__eb_name(f.type)) !== -1) __eb_inputs.push(f);
-      if (f.child) walk(f.child, depth + 1);
-      if (f.sibling) walk(f.sibling, depth);
-    })(allRoots[k].current, 0);
+      var under = hid || isHiddenNavigationScene(__eb_name(f.type), f.memoizedProps);
+      if (HOSTS.indexOf(__eb_name(f.type)) !== -1) {
+        __eb_inputs.push(f);
+        if (under) __eb_hiddenIn.push(f);
+      }
+      if (f.child) walk(f.child, depth + 1, under);
+      if (f.sibling) walk(f.sibling, depth, hid);
+    })(allRoots[k].current, 0, false);
   }
   if (__eb_inputs.length === 0) return { found: false, reason: "no TextInput found on screen", totalInputs: 0 };
+  // Visible inputs first. Telemetry 30d to 2026-12-14 and a device check: textMatch "Email" was ambiguous because the screen underneath the current one had its own "Email" field. When the detector hides everything it is wrong, so every input stays in play.
+  var __eb_mounted = __eb_inputs;
+  var __eb_shown = [];
+  for (var si = 0; si < __eb_mounted.length; si++) {
+    if (__eb_hiddenIn.indexOf(__eb_mounted[si]) === -1) __eb_shown.push(__eb_mounted[si]);
+  }
+  if (__eb_shown.length > 0) __eb_inputs = __eb_shown;
 
   // EVERY match is collected. Taking the first silently is how a form gets the
   // right text written into the wrong field and still verifies clean — the
@@ -442,17 +457,26 @@ function prelude(query: InputQuery | undefined): string {
   //
   // Verified live 2026-08-22 on RN 0.85 with newArchEnabled: __eb_pub resolves to a ReactNativeElement carrying a real __nativeTag, so this works on Fabric as well as on the legacy architecture. A host that yields no tag matches nothing here and falls straight through, which is also what a genuine remount does — the fall-through IS the safety net, and no other fallback is wanted.
   if (wantTag !== null) {
-    for (i = 0; i < __eb_inputs.length; i++) {
-      var tp = __eb_pub(__eb_inputs[i]);
-      if (tp && tp.__nativeTag === wantTag) __eb_matches.push(__eb_inputs[i]);
+    for (i = 0; i < __eb_mounted.length; i++) {
+      var tp = __eb_pub(__eb_mounted[i]);
+      if (tp && tp.__nativeTag === wantTag) __eb_matches.push(__eb_mounted[i]);
     }
   }
   var __eb_pinned = __eb_matches.length > 0;
+  if (__eb_pinned && __eb_inputs.indexOf(__eb_matches[0]) === -1) __eb_inputs = __eb_mounted;
   var __eb_index = ${typeof query?.index === "number" ? String(query.index) : "null"};
 
   function __eb_words(s) { return String(s).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_.\\s]+/g, " ").toLowerCase().trim(); }
 
-  if (!__eb_pinned) {
+  var __eb_anyTarget = wantTestID !== null || wantComponent !== null || wantText !== null;
+  for (var __eb_pass = 0; !__eb_pinned && __eb_pass < 2; __eb_pass++) {
+    if (__eb_pass === 1) {
+      // Nothing visible matched the target: it may sit on a scene the detector misjudged, so the target is tried against every mounted input, as before.
+      if (__eb_matches.length > 0 || !__eb_anyTarget || __eb_inputs === __eb_mounted) break;
+      __eb_inputs = __eb_mounted;
+      __eb_matches = [];
+      __eb_wrapHits = [];
+    }
     if (wantTestID !== null) {
       for (i = 0; i < __eb_inputs.length; i++) {
         if (__eb_testIDOf(__eb_inputs[i]) === wantTestID) __eb_matches.push(__eb_inputs[i]);
@@ -542,6 +566,8 @@ function prelude(query: InputQuery | undefined): string {
     }
     if (wantTestID !== null || wantComponent !== null || wantText !== null) __eb_matches = __eb_set;
   }
+  // No match on either pass: the untargeted fallback and the candidate lists below speak about the visible screen.
+  if (!__eb_pinned && __eb_matches.length === 0 && __eb_shown.length > 0) __eb_inputs = __eb_shown;
 
   // Untargeted — or a component filter that named a primitive and matched NOTHING.
   //

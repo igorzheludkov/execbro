@@ -291,3 +291,38 @@ describe("review fixes", () => {
         expect(r.allInputs?.[0].label).toBeNull();
     });
 });
+
+describe("inputs on hidden screens (a device check on 2026-12-14: the screen underneath had its own Email field)", () => {
+    // A native-stack keeps the previous screen mounted, unfocused, under the current one.
+    const stack = (under: Fiber[], current: Fiber[]) => install(node({ name: "Stack" }, {}, [
+        node({ name: "SceneView" }, { focused: false }, [node("RCTView", {}, under)]),
+        node({ name: "SceneView" }, { focused: true }, [node("RCTView", {}, current)])
+    ]));
+
+    it("resolves textMatch among the visible inputs, so the exact-name tiebreak still works", async () => {
+        stack([field(1, { placeholder: "Email" })], [field(2, { placeholder: "Email" }), field(3, { placeholder: "Search by name, email or company" })]);
+        expect((await find({ textMatch: "Email" })).nativeTag).toBe(2);
+    });
+
+    it("still reaches a field that only exists on a hidden screen", async () => {
+        stack([field(1, { testID: "old-form-name" })], [field(2, { testID: "search" })]);
+        expect((await find({ testID: "old-form-name" })).nativeTag).toBe(1);
+    });
+
+    it("treats the one visible input as the only input for an untargeted call", async () => {
+        stack([field(1, { placeholder: "Email" })], [field(2, { placeholder: "Notes" })]);
+        expect((await find()).nativeTag).toBe(2);
+    });
+
+    it("lists only the visible inputs on a miss", async () => {
+        stack([field(1, { placeholder: "Email" })], [field(2, { placeholder: "Notes" }), field(3, { placeholder: "Title" })]);
+        const r = await find({ textMatch: "Nope" });
+        expect(r.found).toBe(false);
+        expect(r.reason).toContain("2 input(s)");
+    });
+
+    it("keeps every input when the detector would hide them all", async () => {
+        install(node({ name: "SceneView" }, { focused: false }, [node("RCTView", {}, [field(1, { placeholder: "Email" })])]));
+        expect((await find()).nativeTag).toBe(1);
+    });
+});
