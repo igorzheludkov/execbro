@@ -99,6 +99,24 @@ describe("maskPasswordEntry", () => {
 });
 
 describe("judgeTextEntry", () => {
+    it("does not verify a rich-text field that did not change or was not cleared", () => {
+        expect(judgeTextEntry({ before: "hello", sent: "hello", replace: false, landed: "hello", maxLength: null, rich: true }).success).toBe(false);
+        expect(judgeTextEntry({ before: "Hello", sent: "Bye", replace: true, landed: "HelloBye", maxLength: null, rich: true }).success).toBe(false);
+        expect(judgeTextEntry({ before: "\uFEFF\n\nType here", sent: "Bye", replace: true, landed: "\uFEFFBye", maxLength: null, rich: true }).success).toBe(true);
+    });
+    it("tags a failed write with the cdp path", () => {
+        expect(judgeTextEntry({ before: "", sent: "abc", replace: true, landed: "", maxLength: null }).path).toBe("cdp");
+    });
+    it("does not call a dropped minus sign formatting", () => {
+        expect(judgeTextEntry({ before: "", sent: "-50", replace: true, landed: "50 \u20ac", maxLength: null }).success).toBe(false);
+    });
+    it("reports a display mask as a formatted success", () => {
+        const r = judgeTextEntry({ before: "", sent: "11988887777", replace: true, landed: "(11) 98888-7777", maxLength: null });
+        expect(r).toMatchObject({ success: true, verified: true, formatted: true, value: "(11) 98888-7777" });
+        expect(r.note).toBeTruthy();
+        expect(judgeTextEntry({ before: "", sent: "9500000", replace: true, landed: "95.000,00", maxLength: null }).success).toBe(true);
+        expect(judgeTextEntry({ before: "", sent: "0,0050000000", replace: true, landed: "500.000,00", maxLength: null }).success).toBe(false);
+    });
     it("verifies an append against the prior value", () => {
         expect(judgeTextEntry({ before: "Hello", sent: " world", replace: false, landed: "Hello world", maxLength: null }))
             .toEqual({ success: true, verified: true, value: "Hello world", path: "cdp" });
@@ -124,6 +142,27 @@ describe("judgeTextEntry", () => {
 
     it("treats a field that vanished as a failure", () => {
         expect(judgeTextEntry({ before: "", sent: "x", replace: true, landed: null, maxLength: null }).success).toBe(false);
+    });
+
+    // Production failures from a rich-text chat editor whose placeholder lives inside the contenteditable.
+    it.each([
+        ["\uFEFF\n\nEnviar mensagem para Pedro Alves", "resposta teste"],
+        ["\uFEFF\n\nEnviar mensagem para Matriz v5", "zZZ E2E 30/11 resposta do atendente"],
+        ["\n\nEscreva uma nota interna (visível só para atendentes)…", "nota secreta teste"],
+    ])("verifies a contenteditable append whose prior text was only a placeholder: %j", (before, sent) => {
+        expect(judgeTextEntry({ before, sent, replace: false, landed: sent, maxLength: null, rich: true }))
+            .toMatchObject({ success: true, verified: true, value: sent });
+        expect(judgeTextEntry({ before, sent, replace: false, landed: `\uFEFF${sent}\u200B`, maxLength: null, rich: true }).success).toBe(true);
+    });
+
+    it("still fails a contenteditable that stayed empty or kept only its placeholder", () => {
+        const before = "\uFEFF\n\nEnviar mensagem para Pedro Alves";
+        expect(judgeTextEntry({ before, sent: "oi", replace: false, landed: "", maxLength: null, rich: true }).success).toBe(false);
+        expect(judgeTextEntry({ before, sent: "oi", replace: false, landed: before, maxLength: null, rich: true }).success).toBe(false);
+    });
+
+    it("keeps the strict check on a plain input, where the prior value is exact", () => {
+        expect(judgeTextEntry({ before: "abc", sent: "d", replace: false, landed: "d", maxLength: null }).success).toBe(false);
     });
 });
 

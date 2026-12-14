@@ -14,6 +14,7 @@ import type { ConnectedApp } from "./types.js";
 import { sendCdpCommand, evaluateJson } from "./cdpCommand.js";
 import { FIBER_ROOTS_JS } from "./injected/fiberRoots.js";
 import type { TextEntryResult } from "./textEntry.js";
+import { FORMATTING_INSERTED_NOTE, isInsertedFormattingOnly, matchTypedText } from "./typedTextVerify.js";
 
 /** Same API image cap ios.ts and android.ts apply. */
 export const CHROMIUM_MAX_DIMENSION = 2000;
@@ -162,14 +163,18 @@ export function buildDomCollectJs(q: DomQuery): string {
     var q = ${JSON.stringify(q)};
     function norm(s) { return String(s == null ? "" : s).split(/\\s+/).join(" ").trim(); }
     var NOT_TEXT = ["button", "submit", "reset", "checkbox", "radio", "file", "image", "range", "color", "hidden"];
+    // Every node inside a contenteditable reports isContentEditable, but only the editing host takes focus, so a rich-text editor is one field, not one per paragraph (telemetry: "2 fields match" for one Lexical editor).
+    function hostOf(el) { while (el.parentElement && el.parentElement.isContentEditable) el = el.parentElement; return el; }
     function isEditable(el) {
         if (!el || !el.tagName) return false;
-        if (el.isContentEditable || el.tagName === "TEXTAREA") return true;
+        if (el.isContentEditable) return hostOf(el) === el;
+        if (el.tagName === "TEXTAREA") return true;
         return el.tagName === "INPUT" && NOT_TEXT.indexOf(String(el.type).toLowerCase()) < 0;
     }
     // Every field under a match, so a wrapper around several is reported as
     // ambiguous rather than resolved to whichever field comes first.
     function editablesIn(el) {
+        if (el.isContentEditable) return [hostOf(el)];
         if (isEditable(el)) return [el];
         var inner = el.querySelectorAll ? Array.prototype.slice.call(el.querySelectorAll("input, textarea, [contenteditable]")) : [];
         return inner.filter(isEditable);
@@ -222,7 +227,7 @@ export function buildDomCollectJs(q: DomQuery): string {
         if (q.textMatch) {
             var wantM = norm(q.textMatch).toLowerCase();
             els = all.filter(isEditable).filter(function (el) {
-                return [el.getAttribute("placeholder"), labelOf(el), valueOf(el)].some(function (s) {
+                return [el.getAttribute("placeholder"), el.getAttribute("aria-placeholder"), el.getAttribute("data-placeholder"), labelOf(el), valueOf(el)].some(function (s) {
                     return norm(s).toLowerCase().indexOf(wantM) >= 0;
                 });
             });
@@ -231,11 +236,16 @@ export function buildDomCollectJs(q: DomQuery): string {
                 .filter(function (el, n, a) { return a.indexOf(el) === n; });
         } else {
             var active = document.activeElement;
+            // Focus inside an open shadow root or a same-origin iframe reports only the host / iframe element here.
+            var deeper;
+            while (active && (deeper = (active.shadowRoot && active.shadowRoot.activeElement) || (active.contentDocument && active.contentDocument.activeElement))) active = deeper;
+            if (active && active.isContentEditable) active = hostOf(active);
             focused = isEditable(active);
             els = focused ? [active] : all.filter(isEditable);
         }
     }
-    els = els.filter(visible);
+    // A focused field takes the keystrokes whatever its box: editors that type through a 0x0 hidden textarea were refused as "no visible editable field".
+    if (!focused) els = els.filter(visible);
     globalThis.__eb_domTargets = els;
     return JSON.stringify({
         viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio, hidden: document.visibilityState === "hidden" },
@@ -342,10 +352,25 @@ export function judgeTextEntry(a: {
     replace: boolean;
     landed: string | null;
     maxLength: number | null;
+    /** contenteditable: innerText, so `before` can hold a placeholder and zero-width characters that are not content. */
+    rich?: boolean;
 }): TextEntryResult {
     const expected = a.replace ? a.sent : a.before + a.sent;
     if (a.landed === expected) return { success: true, verified: true, value: a.landed, path: "cdp" };
-    if (a.landed === null) return { success: false, error: "the field left the page before it could be read back", sent: expected, landed: null };
+    if (a.landed === null) return { success: false, error: "the field left the page before it could be read back", sent: expected, landed: null, path: "cdp" };
+    // Rich-text editors (Lexical, ProseMirror, Slate) render their placeholder inside the editable, so `before` read "\uFEFF\n\nEnviar mensagem para ..." and a correct write was reported as failed (telemetry, Nov-Dec 2026). Judge by the tail instead.
+    const clean = (s: string) => normText(s.replace(/[\u200B-\u200D\u2060\uFEFF]/g, ""));
+    // Only for an append that changed the field: a replace must equal the text exactly (cleaned), and an unchanged field that already ended with the text proves nothing.
+    const richOk = a.replace
+        ? clean(a.landed) === clean(a.sent)
+        : clean(a.landed) !== clean(a.before) && matchTypedText(clean(a.landed), clean(expected), clean(a.sent)) !== "none";
+    if (a.rich && richOk) {
+        return { success: true, verified: true, value: a.landed, path: "cdp" };
+    }
+    // A display mask: "11988887777" shows as "(11) 98888-7777". Telemetry 30d to 2026-12-14: 3 chromium failures of this shape, after which the agent moved on as if the write had landed.
+    if (isInsertedFormattingOnly(expected, a.landed)) {
+        return { success: true, verified: true, formatted: true, value: a.landed, path: "cdp", note: FORMATTING_INSERTED_NOTE };
+    }
     const truncated = a.maxLength !== null && a.landed.length === a.maxLength && expected.startsWith(a.landed);
     return {
         success: false,
@@ -354,6 +379,7 @@ export function judgeTextEntry(a: {
             : "the field does not hold what was sent (a controlled input may have rejected or reformatted it)",
         sent: expected,
         landed: a.landed,
+        path: "cdp",
     };
 }
 
@@ -411,7 +437,7 @@ export async function chromiumInputText(
         // typed, before the write (an empty editor reads "\n") as well as after.
         const trim = (v: string) => (prep.field ? v : v.replace(/\n$/, ""));
         const landed = value === null ? null : trim(value);
-        const verdict = judgeTextEntry({ before: trim(prep.before), sent: a.text, replace, landed, maxLength: prep.maxLength });
+        const verdict = judgeTextEntry({ before: trim(prep.before), sent: a.text, replace, landed, maxLength: prep.maxLength, rich: !prep.field });
         return prep.password ? maskPasswordEntry(verdict) : verdict;
     } catch (err) {
         return { success: false, error: err instanceof Error ? err.message : String(err) };

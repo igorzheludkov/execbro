@@ -46,6 +46,8 @@ export interface DeviceResolverError {
     code: DeviceResolverErrorCode;
     message: string;
     candidates?: Array<{ name: string; platform: "ios" | "android"; identifier: string }>;
+    /** The device is an iPhone running the app, not a simulator: Metro-only paths (input_text's React write) can still reach it. */
+    physicalIos?: true;
 }
 
 export type ResolveResult =
@@ -237,10 +239,14 @@ async function resolveDeviceTargetInner(
                 // an undefined UDID let callers default to whichever simulator
                 // is booted, so the error is what lets them try the physical path.
                 else if (inv) {
-                    return err(
-                        "DEVICE_NOT_FOUND",
-                        `"${m.deviceInfo.deviceName}" is a physical iOS device, not a simulator, and this tool has no physical-device path. screenshot, tap, swipe, input_text, press_key and ios_launch_app / ios_terminate_app reach it over USB through pymobiledevice3 (interaction on iOS 27+). If one of those returned this message, the phone is not visible over USB: check the cable and that pymobiledevice3 is installed.`
-                    );
+                    return {
+                        ok: false,
+                        error: {
+                            code: "DEVICE_NOT_FOUND",
+                            message: `"${m.deviceInfo.deviceName}" is a physical iOS device, not a simulator, and this tool has no physical-device path. screenshot, tap, swipe, input_text, press_key and ios_launch_app / ios_terminate_app reach it over USB through pymobiledevice3 (interaction on iOS 27+). If one of those returned this message, the phone is not visible over USB: check the cable and that pymobiledevice3 is installed.`,
+                            physicalIos: true
+                        }
+                    };
                 }
             }
             return ok({

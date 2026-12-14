@@ -11,7 +11,7 @@
  * mismatch: no evidence is not the same as evidence of corruption.
  */
 import type { NativeField, NativeFieldsResult } from "./nativeInputValue.js";
-import { matchTypedText, verdictForTypedText, type TypedTextVerdict } from "./typedTextVerify.js";
+import { isInsertedFormattingOnly, matchTypedText, verdictForTypedText, type TypedTextVerdict } from "./typedTextVerify.js";
 
 export type HidTypeDeps = {
     /** Snapshot of the platform's text fields. */
@@ -144,7 +144,7 @@ export async function typeAndVerify(
         readError = undefined;
         previous = hit.previous;
         landed = hit.landed;
-        if (matchTypedText(landed, previousAfterClear(previous) + text, text) !== "none") break;
+        if (matchTypedText(landed, previousAfterClear(previous) + text, text) !== "none" || isInsertedFormattingOnly(text, landed)) break;
     }
 
     const verdict = verdictForTypedText({
@@ -154,6 +154,7 @@ export async function typeAndVerify(
         readError,
         masked,
         fieldId,
+        replace: opts.replace === true,
         nonLatinKeyboards: keyboards
     });
 

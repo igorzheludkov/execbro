@@ -8,7 +8,9 @@ import {
     recordScreen,
     type StalenessVerdict
 } from "./screenStaleness.js";
-import { scriptOf } from "./typedTextVerify.js";
+import { FORMATTING_INSERTED_NOTE, isInsertedFormattingOnly, scriptOf } from "./typedTextVerify.js";
+
+export { isInsertedFormattingOnly };
 
 export type EnterTextArgs = {
     /** The text to write. */
@@ -37,8 +39,8 @@ export type TextEntryResult = {
      */
     verified?: boolean;
     /**
-     * The field decorated the requested text (a currency symbol, a unit). The
-     * write landed; `value` carries the field's rendering of it.
+     * The field decorated the requested text (a currency symbol, a unit, a
+     * display mask). The write landed; `value` carries the field's rendering of it.
      */
     formatted?: boolean;
     retried?: boolean;
@@ -180,11 +182,6 @@ export function isFieldTransform(sent: string, landed: string | null): boolean {
     return landed.replace(/\s+/gu, "") === sent.replace(/\s+/gu, "");
 }
 
-/** Letters and digits only, case-folded — the characters a mask leaves alone. */
-function alphanumericsOf(s: string): string {
-    return s.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
-}
-
 /** Keyboards that cannot produce a letter, whatever the layout. */
 const DIGIT_ONLY_KEYBOARDS = new Set(["number-pad", "numeric", "decimal-pad", "phone-pad"]);
 
@@ -239,8 +236,7 @@ export function diagnoseMismatch(sent: string, landed: string | null): string {
     // 123-4567" and "3700" -> "37.00" have identical characters and identical
     // lengths. So this names both and hands the choice to the only party that
     // can make it.
-    if (landed.length > sent.length && alphanumericsOf(landed) === alphanumericsOf(sent) &&
-        alphanumericsOf(sent).length > 0) {
+    if (isInsertedFormattingOnly(sent, landed)) {
         return " — every character you sent is present, in order, with formatting inserted. That is" +
             " either a display mask (a phone or thousands separator: the write landed and the app holds" +
             " what you sent) or a field that reinterpreted the value (a cents field renders \"3700\" as" +
@@ -374,17 +370,29 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
         });
     }
 
+    // One character per box. Telemetry 30d to 2026-12-14: text="382xxx" into testID=otp-verify-input-0 kept 1 of 6 characters, and the agent's box-by-box retries then found the screen gone.
+    if (Array.from(args.text).length > 1 && (target.boxTags?.length ?? 0) >= Array.from(args.text).length) {
+        return writeBoxes(args, target.boxTags!, deps);
+    }
+
     // 2. Focus it ourselves if needed. A tap reporting success does not
     //    guarantee React focus — reproduced on device.
+    // Keystrokes land wherever native focus is, so they are typed only into a field known to hold it; otherwise the React write is used. Telemetry 30d to 2026-12-14: textMatch=Password failed 5 times in a row reading back the email field's text.
+    let keystrokes = true;
     if (!target.focused) {
-        const focused = await deps.runOp({ kind: "focus" }, opQuery, args.device);
-        // Forward the candidate list exactly as the resolve path does. A
-        // re-render between the two resolves (a keyboard raise is enough) makes
-        // this miss where the first hit, and returning the bare reason leaves
-        // the caller with nothing to re-target from — it guesses again, misses
-        // again. On 2.6.1 that was 80% of all "no TextInput matched" errors.
-        if (!focused.found) return missResult(focused, args.device);
-        if (!focused.ok) return { success: false, error: focused.via ?? "could not focus the input" };
+        // One re-focus when the first did not take.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const focused = await deps.runOp({ kind: "focus" }, opQuery, args.device);
+            // Forward the candidate list exactly as the resolve path does. A
+            // re-render between the two resolves (a keyboard raise is enough) makes
+            // this miss where the first hit, and returning the bare reason leaves
+            // the caller with nothing to re-target from — it guesses again, misses
+            // again. On 2.6.1 that was 80% of all "no TextInput matched" errors.
+            if (!focused.found) return missResult(focused, args.device);
+            if (!focused.ok) return { success: false, error: focused.via ?? "could not focus the input" };
+            keystrokes = focused.focused;
+            if (keystrokes) break;
+        }
     }
 
     // An uncontrolled field's current text is not in props, so `target.value` is
@@ -414,7 +422,8 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
     //
     // The tradeoff, taken knowingly and shared with Android: a field whose real
     // content happens to equal its placeholder reads as empty.
-    const kbNote = keyboardTypeNote(target.keyboardType, args.text);
+    // Also collects the notes on a write that fell back from keystrokes to the React write.
+    let kbNote = keyboardTypeNote(target.keyboardType, args.text);
     const asFieldText = (t: string | null): string | null =>
         t !== null && target.placeholder !== null && t === target.placeholder ? "" : t;
     if (usesNativeReadBack) {
@@ -425,6 +434,8 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
             previous = asFieldText(current.text) ?? "";
             previousKnown = true;
         }
+        // Natively another field has focus (Android reports it): JS focus() did not move the first responder.
+        if (target.testID !== null && nativeBefore.some((f) => f.focused && f.id !== null && f.id !== target.testID)) keystrokes = false;
     }
 
     const desired = args.replace ? args.text : previous + args.text;
@@ -449,7 +460,13 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
     // would lose whatever came before.
     let lastWritePath: WritePath | null = null;
     const write = async (fromEmpty: boolean): Promise<{ path: WritePath; ok: boolean; error?: string }> => {
-        const r = await writeOnce(fromEmpty);
+        let r = await writeOnce(fromEmpty);
+        // Failed keystrokes (no USB path to a physical iPhone, the HID driver erroring) leave the React write, which needs only Metro.
+        if (r.path === "hid" && !r.ok) {
+            keystrokes = false;
+            kbNote += ` NOTE: keystrokes failed (${r.error ?? "unknown error"}), so the text was written with setNativeProps+onChangeText instead.`;
+            r = await writeOnce(fromEmpty);
+        }
         lastWritePath = r.path;
         return r;
     };
@@ -458,7 +475,7 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
             const r = await deps.runOp({ kind: "setValue", value: desired }, opQuery, args.device);
             return { path: "react", ok: r.found && r.ok, error: r.found ? r.via : r.reason };
         }
-        if (target.hasOnChangeText && isHidTypeable(args.text)) {
+        if (keystrokes && target.hasOnChangeText && isHidTypeable(args.text)) {
             const r = await deps.typeHid(fromEmpty ? desired : args.text);
             return { path: "hid", ok: r.success, error: r.error };
         }
@@ -513,11 +530,11 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
     // "Border WidthRadiusRadius XlXlRadius Xl" in one search box. Clearing a
     // field that really was empty costs one no-op call.
     const needsClearFirst =
-        args.replace === true && !target.controlled && target.hasOnChangeText &&
+        args.replace === true && !target.controlled && target.hasOnChangeText && keystrokes &&
         isHidTypeable(args.text) && (!previousKnown || previous.length > 0 || maskedField);
     if (needsClearFirst) await deps.runOp({ kind: "clear" }, opQuery, args.device);
 
-    const first = await write(needsClearFirst);
+    let first = await write(needsClearFirst);
     if (!first.ok) {
         // A failed replace already cleared the field. Put it back rather than
         // leaving the user's data destroyed with no mention of it.
@@ -535,6 +552,21 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
     }
 
     let landed = await readBack();
+
+    // The read-back holds another input's text (or comes from a native field with another testID): the keystrokes went to, or were read from, the wrong field, and retrying them repeats that.
+    const otherFieldText = (l: string | null | undefined): boolean =>
+        typeof l === "string" && l.length > 0 && l !== desired &&
+        ((target.allInputs ?? []).some((c) => c.value === l) ||
+            nativeBefore.some((f) => f.text === l && f.id !== null && target.testID !== null && f.id !== target.testID));
+    if (first.path === "hid" && otherFieldText(landed)) {
+        keystrokes = false;
+        kbNote += " NOTE: the keystrokes were typed into, or read back from, a different field, so the text was written with setNativeProps+onChangeText instead.";
+        first = await write(false);
+        if (!first.ok) return { success: false, path: first.path, error: first.error ?? "write failed" };
+        landed = await readBack();
+        // Still the other field: the read-back cannot see the target, which is unverified, not a mismatch.
+        if (otherFieldText(landed)) landed = undefined;
+    }
 
     // Could not read the field at all — say so instead of guessing either way.
     if (landed === undefined) {
@@ -580,8 +612,10 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
         args.text.length > 0 && landed.endsWith(args.text);
     // A decorated value is the write having landed, not having gone wrong, so
     // it must not burn the retry either — rewriting only makes the field
-    // decorate it again.
-    if (landed !== desired && !isFieldTransform(desired, landed) && !atMaxLength && !appendedOntoUnknown) {
+    // decorate it again. The same goes for a display mask.
+    const formattedOnly = (l: string | null | undefined): l is string =>
+        typeof l === "string" && !isFieldTransform(desired, l) && isInsertedFormattingOnly(desired, l);
+    if (landed !== desired && !isFieldTransform(desired, landed) && !formattedOnly(landed) && !atMaxLength && !appendedOntoUnknown) {
         retried = true;
         // Clear only for HID, which appends at the caret. The other paths set
         // the whole value, so a clear is redundant — and actively harmful:
@@ -602,6 +636,7 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
         if (!second.ok) {
             return { success: false, path: second.path, retried, error: second.error ?? "rewrite failed" };
         }
+        first = second;
         landed = await readBack();
     }
 
@@ -620,11 +655,12 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
     // The field holds what it was asked to hold, plus its own formatting. The
     // exact comparison above is deliberately strict, but reporting this as a
     // failure sent callers retrying a write that had already landed.
-    if (landed !== undefined && landed !== desired && isFieldTransform(desired, landed)) {
+    if (landed !== undefined && landed !== desired && (isFieldTransform(desired, landed) || formattedOnly(landed))) {
         const keyboard = await deps.raise?.();
+        const note = ((formattedOnly(landed) ? FORMATTING_INSERTED_NOTE : "") + kbNote).trim();
         return {
             success: true,
-            ...(kbNote ? { note: kbNote } : {}),
+            ...(note ? { note } : {}),
             value: landed ?? undefined,
             path: first.path,
             verified: true,
@@ -643,6 +679,19 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
                 success: true, ...(kbNote ? { note: kbNote } : {}), path: first.path, verified: false, retried, keyboard,
                 error: "the rewrite could not be read back, so the result is unconfirmed"
             };
+        }
+        // Box 0 kept a prefix: an OTP input that takes the whole code there and spreads it across the boxes itself has landed it.
+        if (landed !== null && landed.length > 0 && desired.startsWith(landed) && target.inputIndex != null) {
+            const now = await deps.runOp({ kind: "find" }, opQuery, args.device);
+            let held = "";
+            for (const box of now.found && now.allInputs ? now.allInputs.slice(target.inputIndex) : []) {
+                if (held.length >= desired.length || !box.value) break;
+                held += box.value;
+            }
+            if (held === desired) {
+                const keyboard = await deps.raise?.();
+                return { success: true, value: held, path: first.path, verified: true, retried, keyboard, note: "the app spread the code across its one-character boxes itself" };
+            }
         }
         return {
             success: false,
@@ -674,4 +723,37 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
         ...(retried && { retried }),
         keyboard
     };
+}
+
+/**
+ * Writes `args.text` one character per box into the run of one-character inputs whose native tags are `tags`.
+ *
+ * A box that is gone after the first means the screen changed, which is usually the app taking the code and submitting it: success, with a note. Every op is pinned to the box's tag, and a result for any other input counts as the box being gone: a pin whose tag is gone falls back to the focused field.
+ */
+async function writeBoxes(args: EnterTextArgs, tags: number[], deps: TextEntryDeps): Promise<TextEntryResult> {
+    const chars = Array.from(args.text);
+    let path: WritePath | undefined;
+    let verified = true;
+    for (let i = 0; i < chars.length; i++) {
+        const boxDeps: TextEntryDeps = {
+            ...deps,
+            raise: undefined,
+            runOp: async (op, q, d) => {
+                const r = await deps.runOp(op, { ...q, nativeTag: tags[i] }, d);
+                return r.found && r.nativeTag !== tags[i] ? { found: false, reason: "the box is gone" } : r;
+            }
+        };
+        const r = await enterText({ text: chars[i], replace: true, device: args.device }, boxDeps);
+        if (!r.success && r.path === undefined && i > 0) {
+            return {
+                success: true, path, verified: false, value: chars.slice(0, i).join(""),
+                note: `filled ${i} of ${chars.length} one-character boxes, then the boxes were gone: the screen changed, which usually means the app took the code and submitted it`
+            };
+        }
+        if (!r.success) return { ...r, error: `box ${i + 1} of ${chars.length}: ${r.error ?? "write failed"}` };
+        path = path ?? r.path;
+        verified = verified && r.verified === true;
+    }
+    const keyboard = await deps.raise?.();
+    return { success: true, value: args.text, path, verified, keyboard, note: `wrote one character into each of ${chars.length} boxes, since each takes one character` };
 }

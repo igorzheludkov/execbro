@@ -1,5 +1,5 @@
 import { describe, expect, it, jest } from "@jest/globals";
-import { diagnoseMismatch, enterText, isFieldTransform, isHidTypeable, keyboardTypeNote, type TextEntryDeps } from "../../core/textEntry.js";
+import { diagnoseMismatch, enterText, isFieldTransform, isHidTypeable, isInsertedFormattingOnly, keyboardTypeNote, type TextEntryDeps } from "../../core/textEntry.js";
 import type { InputOp, InputQuery, InputResult } from "../../core/inputTarget.js";
 
 const found = (over: Partial<Extract<InputResult, { found: true }>> = {}): InputResult => ({
@@ -355,14 +355,30 @@ describe("fields that decorate the value they were given", () => {
         expect(r.error).toBeUndefined();
     });
 
-    // The dangerous direction. A field that inserts a decimal turns 100 into
-    // 1.00 — a different NUMBER, not a decoration. Stripping punctuation
-    // wholesale would call that equal and report a false success, which is
-    // strictly worse than the false failure being fixed here.
-    it("still fails when interior punctuation changes the value", async () => {
-        const r = await enterText({ text: "100" }, landing("1.00"));
-        expect(r.success).toBe(false);
-        expect(r.landed).toBe("1.00");
+    // Telemetry 30d to 2026-12-14: inserted formatting was almost always a display mask the agent moved past, so it lands as formatted with a note instead of failing.
+    it.each([
+        ["11988887777", "(11) 98888-7777"],
+        ["1234567", "1,234,567"]
+    ])("accepts the display mask %s -> %s as formatted, with a note", async (sent, landed) => {
+        const d = landing(landed);
+        const r = await enterText({ text: sent }, d);
+        expect(r).toMatchObject({ success: true, verified: true, formatted: true, value: landed });
+        expect(r.note).toContain("display mask");
+        expect(r.retried).toBeFalsy();
+        expect(r.error).toBeUndefined();
+    });
+
+    // A cents field ("3700" -> "37.00") has the same shape and cannot be told apart, so the note names the reinterpretation.
+    it("accepts the cents-shaped case with the same note", async () => {
+        const r = await enterText({ text: "3700" }, landing("37.00"));
+        expect(r).toMatchObject({ success: true, verified: true, formatted: true, value: "37.00" });
+        expect(r.note).toContain("reinterpreted");
+        expect(r.note).toContain("check the app's state");
+    });
+
+    it("leaves the note off a plain decoration", async () => {
+        const r = await enterText({ text: "10" }, landing("$10"));
+        expect(r.note).toBeUndefined();
     });
 
     it("still fails on the HID reorder that motivated the exact comparison", async () => {
@@ -504,6 +520,14 @@ describe("field transforms vs. real corruption", () => {
         // The cents field produces the same shape, which is exactly why the
         // message hands the decision to the caller instead of guessing.
         expect(diagnoseMismatch("3700", "37.00")).toContain("read the app's own state");
+    });
+
+    it("isInsertedFormattingOnly matches only formatting inserted around the same characters", () => {
+        expect(isInsertedFormattingOnly("11988887777", "(11) 98888-7777")).toBe(true);
+        expect(isInsertedFormattingOnly("3700", "37.00")).toBe(true);
+        expect(isInsertedFormattingOnly("CASEB", "CSEBA")).toBe(false);
+        expect(isInsertedFormattingOnly("37.00", "3700")).toBe(false);
+        expect(isInsertedFormattingOnly("", "--")).toBe(false);
     });
 
     it("says nothing of the sort when characters were actually lost", () => {
@@ -822,5 +846,149 @@ describe("failure kinds", () => {
     it("leaves a no-focus miss untagged", async () => {
         const r = await enterText({ text: "hi" }, deps([{ found: false, reason: "no focused TextInput", candidates: [], totalInputs: 2 }], quick));
         expect(r.failureKind).toBeUndefined();
+    });
+});
+
+describe("keystrokes only into the field that holds focus (telemetry 30d to 2026-12-14)", () => {
+    const pw = (over: Partial<Extract<InputResult, { found: true }>> = {}) => found({
+        controlled: false, hasOnChangeText: true, value: null,
+        allInputs: [
+            { index: 0, component: null, label: "Email", placeholder: null, value: "a@b.test", testID: null },
+            { index: 1, component: null, label: "Password", placeholder: null, value: null, testID: null }
+        ],
+        ...over
+    });
+    // Answers by op kind; `native` flips once setNative has run, so the read-back can see the React write.
+    function byKind(target: InputResult, focus: InputResult = found()) {
+        const state = { native: false };
+        const runOp = jest.fn(async (op: InputOp) => {
+            if (op.kind === "setNative") state.native = true;
+            return op.kind === "find" ? target : op.kind === "focus" ? focus : found();
+        });
+        return { state, runOp };
+    }
+
+    it("writes through React when the read-back holds another input's text, instead of retrying keystrokes", async () => {
+        const { state, runOp } = byKind(pw());
+        const d = deps([], {
+            runOp,
+            readNativeFields: jest.fn(async () => ({
+                fields: state.native ? [{ id: null, text: "a@b.test", focused: false }, { id: null, text: "7e3aab", focused: true }] : [{ id: null, text: "a@b.test", focused: true }]
+            })),
+            delay: jest.fn(async () => {})
+        });
+        const r = await enterText({ text: "7e3aab", textMatch: "Password", replace: true }, d);
+        expect(r).toMatchObject({ success: true, path: "native", verified: true, value: "7e3aab" });
+        expect(r.note).toContain("different field");
+        expect(r.retried).toBeFalsy();
+        expect(d.typeHid).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports unverified, not a mismatch, when the read-back keeps finding the other field", async () => {
+        const { runOp } = byKind(pw());
+        const d = deps([], {
+            runOp,
+            readNativeFields: jest.fn(async () => ({ fields: [{ id: null, text: "a@b.test", focused: true }] })),
+            delay: jest.fn(async () => {})
+        });
+        const r = await enterText({ text: "7e3aab", textMatch: "Password", replace: true }, d);
+        expect(r).toMatchObject({ success: true, path: "native", verified: false });
+        expect(r.sent).toBeUndefined();
+    });
+
+    it("does not type when another field holds native focus", async () => {
+        const { state, runOp } = byKind(pw({ testID: "pw" }));
+        const d = deps([], {
+            runOp,
+            readNativeFields: jest.fn(async () => ({
+                fields: [{ id: "email", text: "a@b.test", focused: true }, { id: "pw", text: state.native ? "secret" : "", focused: false }]
+            }))
+        });
+        const r = await enterText({ text: "secret", testID: "pw", replace: true }, d);
+        expect(d.typeHid).not.toHaveBeenCalled();
+        expect(r).toMatchObject({ success: true, path: "native", verified: true });
+    });
+
+    it("re-focuses once, and writes through React when focus still did not take", async () => {
+        const { runOp } = byKind(pw({ focused: false }), found({ focused: false }));
+        const d = deps([], { runOp });
+        const r = await enterText({ text: "secret", textMatch: "Password" }, d);
+        expect(opsOf(d).filter((k) => k === "focus")).toHaveLength(2);
+        expect(d.typeHid).not.toHaveBeenCalled();
+        expect(r.path).toBe("native");
+    });
+
+    it("types once the re-focus takes", async () => {
+        const d = deps([pw({ focused: false }), found({ focused: false }), found({ focused: true })]);
+        const r = await enterText({ text: "secret", textMatch: "Password" }, d);
+        expect(d.typeHid).toHaveBeenCalledWith("secret");
+        expect(r.path).toBe("hid");
+    });
+});
+
+describe("a keystroke failure falls back to the React write", () => {
+    it("writes with setNativeProps+onChangeText when typeHid fails, and says so", async () => {
+        const d = deps([found({ controlled: false, hasOnChangeText: true, value: null })], {
+            typeHid: jest.fn(async () => ({ success: false, error: "no keystroke path to the physical iPhone" })),
+            readNativeFields: jest.fn(async () => ({ fields: [{ id: null, text: "x", focused: true }] })),
+            keystrokeReadBackOnly: true
+        });
+        const r = await enterText({ text: "hello", replace: true }, d);
+        expect(r).toMatchObject({ success: true, path: "native", verified: false });
+        expect(r.note).toContain("keystrokes failed (no keystroke path to the physical iPhone)");
+        expect(opsOf(d)).toContain("setNative");
+        expect(d.typeHid).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("OTP boxes (telemetry 30d to 2026-12-14)", () => {
+    // Six controlled one-character boxes at mount-order indexes 0..5, tags 10..15. `goneAfter` unmounts every box once that many are filled.
+    function boxes(goneAfter = Infinity, maxLength: number | null = 1, spread = false) {
+        const values = ["", "", "", "", "", ""];
+        const filled = () => values.filter((v) => v !== "").length;
+        const runOp = jest.fn(async (op: InputOp, q?: InputQuery): Promise<InputResult> => {
+            if (filled() >= goneAfter) return { found: false, reason: "no TextInput found on screen", totalInputs: 0 };
+            const i = q?.nativeTag != null ? q.nativeTag - 10 : q?.index ?? 0;
+            if (op.kind === "setValue") {
+                if (spread && op.value.length > 1) Array.from(op.value).forEach((c, k) => { values[i + k] = c; });
+                else values[i] = op.value;
+            }
+            return found({
+                nativeTag: 10 + i, value: values[i], maxLength, controlled: true,
+                inputIndex: i, boxTags: maxLength === 1 ? [10, 11, 12, 13, 14, 15].slice(i) : [],
+                allInputs: values.map((v, k) => ({ index: k, component: null, label: null, placeholder: null, value: v, testID: `otp-${k}` }))
+            });
+        });
+        return { values, runOp };
+    }
+
+    it("writes one character into each box", async () => {
+        const { values, runOp } = boxes();
+        const r = await enterText({ text: "382915", testID: "otp-0" }, deps([], { runOp }));
+        expect(values.join("")).toBe("382915");
+        expect(r).toMatchObject({ success: true, verified: true, value: "382915", path: "react" });
+        expect(r.note).toContain("each of 6 boxes");
+    });
+
+    it("stops with success when the boxes disappear mid-way", async () => {
+        const { values, runOp } = boxes(3);
+        const r = await enterText({ text: "382915", testID: "otp-0" }, deps([], { runOp, delay: jest.fn(async () => {}) }));
+        expect(values.join("")).toBe("382");
+        expect(r).toMatchObject({ success: true, verified: false });
+        expect(r.note).toContain("filled 3 of 6");
+    });
+
+    it("keeps the maxLength diagnosis when there are not enough boxes", async () => {
+        const d = deps([found({ controlled: true, value: "", maxLength: 1, inputIndex: 0, boxTags: [1, 2, 3, 4] }), found({ value: "3" }), found({ value: "3" })]);
+        const r = await enterText({ text: "382915", testID: "otp-0" }, d);
+        expect(r.success).toBe(false);
+        expect(r.error).toContain("maxLength is 1");
+    });
+
+    it("accepts a whole code the app spread across its boxes itself", async () => {
+        const { runOp } = boxes(Infinity, null, true);
+        const r = await enterText({ text: "382915", testID: "otp-0" }, deps([], { runOp, delay: jest.fn(async () => {}) }));
+        expect(r).toMatchObject({ success: true, verified: true, value: "382915" });
+        expect(r.note).toContain("spread the code");
     });
 });

@@ -72,6 +72,30 @@ function normalizeForCompare(s: string): string {
 
 export type TypedTextMatch = "exact" | "normalized" | "none";
 
+/** Letters and digits only, case-folded: the characters a mask leaves alone. */
+function alphanumericsOf(s: string): string {
+    return s.replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
+}
+
+/**
+ * Every character sent is present, in order, with only formatting inserted: a display mask ("11988887777" shown as "(11) 98888-7777") or a field that reinterpreted the number ("3700" shown as "37.00"). The strings alone cannot tell these apart.
+ * Lives here rather than in textEntry.ts (which re-exports it) because textEntry already imports from this module.
+ */
+export function isInsertedFormattingOnly(sent: string, landed: string): boolean {
+    const bare = alphanumericsOf(sent);
+    if (!(landed.length > sent.length && bare.length > 0 && alphanumericsOf(landed) === bare)) return false;
+    // Every character sent, symbols included, must survive in order: "-50" shown as "50 €" lost its sign, which is a rejected character, not formatting.
+    let at = 0;
+    for (const ch of landed) if (at < sent.length && ch === sent[at]) at++;
+    return at === sent.length;
+}
+
+/**
+ * Telemetry 30d to 2026-12-14: ~14 input_text failures had this shape (phone masks, thousands separators), and the agent moved straight on in almost every trace, so it is reported as a landed write with this note rather than a failure.
+ */
+export const FORMATTING_INSERTED_NOTE =
+    "The field displays the value with formatting inserted (a display mask, such as a phone format or thousands separators). If this is a cents or decimal field, the number may have been reinterpreted (\"3700\" shown as \"37.00\"), so check the app's state when the exact numeric value matters.";
+
 export function matchTypedText(landed: string, expected: string, sent: string): TypedTextMatch {
     if (landed === expected || landed === sent) return "exact";
     const nLanded = normalizeForCompare(landed);
@@ -107,6 +131,10 @@ export type TypedTextInput = {
     fieldId?: string | null;
     /** Non-Latin keyboards configured on this simulator, pre-formatted for display. */
     nonLatinKeyboards: string[];
+    /** The field's placeholder, when known. iOS reads an empty field as its placeholder, so a prior text or read-back equal to it means empty. */
+    placeholder?: string | null;
+    /** The caller asked to overwrite the field rather than append. */
+    replace?: boolean;
 };
 
 const REMEDY =
@@ -119,7 +147,10 @@ function keyboardNote(nonLatinKeyboards: string[]): string {
 }
 
 export function verdictForTypedText(input: TypedTextInput): TypedTextVerdict {
-    const { sent, expected, landed, readError, masked, fieldId, nonLatinKeyboards } = input;
+    const { sent, landed, readError, masked, fieldId, nonLatinKeyboards, placeholder, replace } = input;
+    // `expected` is the prior read plus `sent`. A prior read equal to the placeholder was an empty field, not content: prefixing it produced "expected \"Enter remarksabc\"".
+    const prior = input.expected.endsWith(sent) ? input.expected.slice(0, input.expected.length - sent.length) : "";
+    const expected = placeholder && prior === placeholder ? sent : input.expected;
     const which = fieldId ? ` (${JSON.stringify(fieldId)})` : "";
 
     // A mask is not a failed read — it is a field that will never expose its
@@ -158,12 +189,16 @@ export function verdictForTypedText(input: TypedTextInput): TypedTextVerdict {
     }
 
     const match = matchTypedText(landed, expected, sent);
-    if (match !== "none") {
+    const formattedOnly =
+        match === "none" && (isInsertedFormattingOnly(expected, landed) || isInsertedFormattingOnly(sent, landed));
+    if (match !== "none" || formattedOnly) {
         const normalized =
             match === "normalized"
                 ? " The field applied its own formatting (capitalization or trimming) — the characters" +
                   " sent arrived intact, so this is not a layout remap."
-                : "";
+                : formattedOnly
+                  ? ` ${FORMATTING_INSERTED_NOTE}`
+                  : "";
         return {
             status: "verified",
             sent,
@@ -175,6 +210,22 @@ export function verdictForTypedText(input: TypedTextInput): TypedTextVerdict {
         };
     }
 
+    // Nothing arrived: the field reads empty, its placeholder (iOS reads an empty field as its placeholder), or exactly what it held before. Telemetry 30d to 2026-12-14: "Sent \"abc\", the field now reads \"Enter remarks\"" and "Sent \"magda...\", the field now reads \"Search\"".
+    const stillEmpty = sent.length > 0 && (landed === "" || (!!placeholder && landed === placeholder));
+    if (stillEmpty || (prior.length > 0 && landed === prior)) {
+        return {
+            status: "mismatch",
+            sent,
+            landed,
+            message:
+                `Text did NOT land. Sent ${JSON.stringify(sent)}, but the focused field${which} ` +
+                (stillEmpty
+                    ? `is still empty${landed === "" ? "" : ` (it reads its placeholder ${JSON.stringify(landed)})`}`
+                    : `is unchanged: it still reads ${JSON.stringify(landed)} (on iOS an empty field reads as its placeholder, so it may well be empty)`) +
+                `, so the keystrokes did not reach it. Most likely it is not the native first responder: tap the field first, or target it with testID so input_text focuses it.`
+        };
+    }
+
     const script = scriptOf(landed);
     const remapped = script !== null && scriptOf(sent) === null;
     const cause = remapped
@@ -182,7 +233,10 @@ export function verdictForTypedText(input: TypedTextInput): TypedTextVerdict {
           ` interpreting US-keyboard HID scancodes — the text sent was pure ASCII.` +
           keyboardNote(nonLatinKeyboards) +
           ` ${REMEDY}`
-        : "";
+        // Telemetry 30d to 2026-12-14: "Sent \"90\", the field now reads \"900\"", the field held "0" and the cursor sat before it.
+        : replace !== true && landed.length > sent.length && landed.includes(sent)
+          ? " The field already held text, and the typed text was inserted next to it (the cursor was not at the end). Pass replace: true to overwrite the field."
+          : "";
 
     return {
         status: "mismatch",

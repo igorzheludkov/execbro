@@ -18,9 +18,9 @@
 export type InputQuery = {
     testID?: string;
     component?: string;
-    /** Matches the input's value, placeholder, accessibilityLabel or visible field label. */
+    /** Matches the input's value, placeholder, accessibilityLabel or visible field label, and its testID when none of those match. */
     textMatch?: string;
-    /** Zero-based choice among matches. Required when a target matches more than one input. */
+    /** Zero-based choice among matches. Required when a target matches more than one input, ignored when it matches one. Untargeted, it indexes every input on screen. */
     index?: number;
     /**
      * The already-resolved field, pinned by native tag.
@@ -108,6 +108,10 @@ export type InputFound = {
     nativeText?: string | null;
     /** secureTextEntry: the text is never read out, `nativeText` stays null. */
     secure?: boolean;
+    /** `find` only: the field's position among all mounted inputs, in mount order (what an untargeted index addresses). */
+    inputIndex?: number;
+    /** `find` only: native tags of the inputs in a row, starting at this one in mount order, that take one character (maxLength 1): an OTP box run. */
+    boxTags?: number[];
     ok: boolean;
     via?: string;
     /**
@@ -194,9 +198,10 @@ function prelude(query: InputQuery | undefined): string {
   // The two injected filters list neither TextInput nor AndroidTextInput (verified 2026-08-22 — RCT* is covered by RN_PRIMITIVES, those two by nothing), so the host list this file already declares carries the rest.
   //
   // Only when the caller ALSO gave no testID and no textMatch: those run their own branch, and a fall-through there would resolve a field they never described.
-  var __eb_primitiveComponent = wantTestID === null && wantText === null && wantComponent !== null &&
+  var __eb_primName = wantComponent !== null &&
     (RN_PRIMITIVES.test(wantComponent) || GENERIC_COMPONENT.test(wantComponent) ||
      HOSTS.indexOf(wantComponent) !== -1 || String(wantComponent).toLowerCase() === "textinput");
+  var __eb_primitiveComponent = wantTestID === null && wantText === null && __eb_primName;
 
   // The fiber whose onChangeText we call and whose value we read: the INNERMOST
   // composite carrying it. Host fibers are skipped — props are spread down to
@@ -332,9 +337,8 @@ function prelude(query: InputQuery | undefined): string {
   // own value never becomes its label.
   function __eb_labelOf(hostFiber) {
     var cf = __eb_componentFiber(hostFiber);
-    if (!cf) return null;
     var parts = [];
-    (function collect(f, d) {
+    if (cf) (function collect(f, d) {
       if (!f || d > 14 || parts.length >= 4) return;
       // Never descend into an input: a field's own value must not become its label.
       if (HOSTS.indexOf(__eb_name(f.type)) !== -1) return;
@@ -350,7 +354,55 @@ function prelude(query: InputQuery | undefined): string {
       if (f.child) collect(f.child, d + 1);
       if (f.sibling) collect(f.sibling, d);
     })(cf.child, 0);
-    return parts.length ? parts.join(" ").slice(0, 80) : null;
+    return parts.length ? parts.join(" ").slice(0, 80) : __eb_outerLabel(hostFiber);
+  }
+
+  // One fiber and its subtree, bounded: its first text, and whether it holds an input. Never walks the fiber's own siblings. A subtree too big to walk counts as holding an input, so an input nested past the cap never lends its label to the next field.
+  function __eb_peek(f) {
+    var out = { text: null, input: false };
+    var n = 0;
+    (function walk(x, d, solo) {
+      while (x && !out.input) {
+        if (n++ >= 200) { out.input = true; return; }
+        if (HOSTS.indexOf(__eb_name(x.type)) !== -1) { out.input = true; return; }
+        var mp = x.memoizedProps;
+        if (out.text === null && mp && typeof mp.children === "string" && mp.children.trim().length > 0) out.text = mp.children.trim();
+        if (x.child) { if (d < 14) walk(x.child, d + 1, false); else out.input = true; }
+        x = solo ? null : x.sibling;
+      }
+    })(f, 0, true);
+    return out;
+  }
+
+  // The label when nothing inside the field's wrapper names it: the form renders it OUTSIDE.
+  //
+  // Telemetry 30d to 2026-12-14: many "no TextInput matched that target" misses on a textMatch are fields with no placeholder, label or testID whose label sits elsewhere: six bare <TextInput /> under sibling Texts (textMatch=Colonia, Codigo Postal, Numero ext), and react-native-paper outlined inputs (placeholder " ", testID "text-input-outlined") whose label is a string prop on an ancestor.
+  //
+  // First a string label prop on a near ancestor. Then the closest sibling BEFORE the field's branch that holds text, climbing a few levels. Both climbs stop at any level holding another input, so one field's label (or a group wrapper's) never leaks to its neighbour. A text over 40 characters is prose, not a label. Known limit: in a flat form a short screen title right before the first field (<Text>Create account</Text><TextInput />) still labels it.
+  function __eb_outerLabel(hostFiber) {
+    var a, d, s;
+    climb: for (var ab = hostFiber, a = hostFiber.return, d = 0; a && d < 8; ab = a, a = a.return, d++) {
+      for (s = a.child; s; s = s.sibling) if (s !== ab && __eb_peek(s).input) break climb;
+      if (a.memoizedProps && typeof a.memoizedProps.label === "string" && a.memoizedProps.label.trim()) return a.memoizedProps.label.trim().slice(0, 80);
+    }
+    for (var b = hostFiber, d2 = 0; b.return && d2 < 6; b = b.return, d2++) {
+      var before = [];
+      for (s = b.return.child; s && s !== b; s = s.sibling) before.push(s);
+      for (var j = before.length - 1; j >= 0; j--) {
+        var pk = __eb_peek(before[j]);
+        if (pk.input) return null;
+        if (pk.text) return pk.text.length <= 40 ? pk.text : null;
+      }
+      for (s = b.sibling; s; s = s.sibling) if (__eb_peek(s).input) return null;
+    }
+    return null;
+  }
+
+  // maxLength from the owner's props, else the host's: a wrapper that sets it on the inner TextInput only leaves it off the owner.
+  function __eb_maxLen(h) {
+    var m = __eb_props(h).maxLength;
+    if (typeof m !== "number" && h.memoizedProps) m = h.memoizedProps.maxLength;
+    return typeof m === "number" ? m : null;
   }
 
   function __eb_describe(hostFiber, idx) {
@@ -396,6 +448,9 @@ function prelude(query: InputQuery | undefined): string {
     }
   }
   var __eb_pinned = __eb_matches.length > 0;
+  var __eb_index = ${typeof query?.index === "number" ? String(query.index) : "null"};
+
+  function __eb_words(s) { return String(s).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_.\\s]+/g, " ").toLowerCase().trim(); }
 
   if (!__eb_pinned) {
     if (wantTestID !== null) {
@@ -425,27 +480,67 @@ function prelude(query: InputQuery | undefined): string {
         }
         if (__eb_wrapHits.length === 1) __eb_matches.push(__eb_wrapHits[0]);
       }
-    } else if (wantComponent !== null) {
+    }
+    var __eb_tidHits = wantTestID !== null ? __eb_matches.slice() : [];
+    // Names the filter that emptied a set the testID had matched, for the miss message.
+    var __eb_excludedBy = null;
+    // Every predicate given narrows the set: they combine with AND. Telemetry 30d to 2026-12-14: an else-if chain silently dropped textMatch whenever component was also given, so component=TextInput textMatch="Result in reps" answered "5 inputs match, pass index" and component=AuthField textMatch="code from the email" answered 2.
+    var __eb_set = wantTestID !== null ? __eb_matches : __eb_inputs;
+    // A primitive component name describes nothing the app authored, so next to another predicate it is ignored rather than allowed to filter the field out.
+    if (wantComponent !== null && !(__eb_primName && (wantTestID !== null || wantText !== null))) {
       var wc = String(wantComponent).toLowerCase();
-      for (i = 0; i < __eb_inputs.length; i++) {
-        var cns = __eb_componentNames(__eb_inputs[i]);
+      var __eb_byComp = [];
+      for (i = 0; i < __eb_set.length; i++) {
+        var cns = __eb_componentNames(__eb_set[i]);
         var hit = false;
         for (var ci = 0; ci < cns.length; ci++) {
           if (cns[ci].toLowerCase().indexOf(wc) !== -1) { hit = true; break; }
         }
-        if (hit) __eb_matches.push(__eb_inputs[i]);
+        if (hit) __eb_byComp.push(__eb_set[i]);
       }
-    } else if (wantText !== null) {
+      if (__eb_set.length > 0 && __eb_byComp.length === 0) __eb_excludedBy = 'component "' + wantComponent + '"';
+      __eb_set = __eb_byComp;
+    }
+    if (wantText !== null) {
       var wt = String(wantText).toLowerCase();
-      for (i = 0; i < __eb_inputs.length; i++) {
-        var mp3 = __eb_props(__eb_inputs[i]);
+      var __eb_byText = [];
+      for (i = 0; i < __eb_set.length; i++) {
+        var mp3 = __eb_props(__eb_set[i]);
         var hay = String(
           (mp3.value || "") + " " + (mp3.placeholder || "") + " " +
-          (mp3.accessibilityLabel || "") + " " + (__eb_labelOf(__eb_inputs[i]) || "")
+          (mp3.accessibilityLabel || "") + " " + (__eb_labelOf(__eb_set[i]) || "")
         ).toLowerCase();
-        if (hay.indexOf(wt) !== -1) __eb_matches.push(__eb_inputs[i]);
+        if (hay.indexOf(wt) !== -1) __eb_byText.push(__eb_set[i]);
       }
+      // The testID as a last resort, as whole words split on - _ . and camelCase, so "name" does not reach "username-input". Telemetry 30d to 2026-12-14: textMatch=Email missed an input whose only identifier was testID "sign-in-email-input".
+      if (__eb_byText.length === 0) {
+        var wtw = " " + __eb_words(wantText) + " ";
+        for (i = 0; i < __eb_set.length; i++) {
+          var tid = __eb_testIDOf(__eb_set[i]);
+          if (tid && (" " + __eb_words(tid) + " ").indexOf(wtw) !== -1) __eb_byText.push(__eb_set[i]);
+        }
+      }
+      // Several substring hits, but exactly one field is NAMED the query: take it. Telemetry 30d to 2026-12-14: textMatch=Email matched the Email field and "Search by name, email or company", and one install failed on that 6 times. Only without an index: an index chooses among the substring hits and stays authoritative.
+      if (__eb_byText.length > 1 && __eb_index === null) {
+        var wte = wt.trim();
+        var __eb_exact = [];
+        for (i = 0; i < __eb_byText.length; i++) {
+          var mp4 = __eb_props(__eb_byText[i]);
+          var names = [mp4.placeholder, mp4.accessibilityLabel, __eb_labelOf(__eb_byText[i]), __eb_testIDOf(__eb_byText[i])];
+          for (var ni = 0; ni < names.length; ni++) {
+            if (names[ni] != null && String(names[ni]).trim().toLowerCase() === wte) { __eb_exact.push(__eb_byText[i]); break; }
+          }
+        }
+        if (__eb_exact.length === 1) __eb_byText = __eb_exact;
+      }
+      // testID is the more precise identifier: when it names exactly one field and only textMatch disagrees, the testID wins. A textMatch aimed at the value being replaced stops matching once the value changes.
+      if (__eb_set.length > 0 && __eb_byText.length === 0) {
+        if (wantTestID !== null && __eb_set.length === 1) __eb_byText = __eb_set;
+        else __eb_excludedBy = 'textMatch "' + wantText + '"';
+      }
+      __eb_set = __eb_byText;
     }
+    if (wantTestID !== null || wantComponent !== null || wantText !== null) __eb_matches = __eb_set;
   }
 
   // Untargeted — or a component filter that named a primitive and matched NOTHING.
@@ -454,10 +549,13 @@ function prelude(query: InputQuery | undefined): string {
   //
   // A primitive name describes nothing the app authored, so it cannot be evidence that the field is missing. Falling through resolves it the way an untargeted call would, and still refuses to guess when there is a real choice to get wrong.
   if (__eb_matches.length === 0 && (__eb_primitiveComponent || (wantTestID === null && wantComponent === null && wantText === null))) {
+    // A focused field wins and the index is ignored: inputs of screens kept mounted under a push or in other tabs are numbered too, and clients often fill an optional index with 0. Only with nothing focused does an index address the inputs in mount order, which is how every list this tool prints numbers them (choosing among focused inputs then turned a lone index into a no-focus miss).
     for (i = 0; i < __eb_inputs.length; i++) {
       var pf = __eb_pub(__eb_inputs[i]);
       if (pf && pf.isFocused && pf.isFocused()) __eb_matches.push(__eb_inputs[i]);
     }
+    if (__eb_matches.length > 0) __eb_index = null;
+    else if (__eb_index !== null) __eb_matches = __eb_inputs.slice();
     // Nothing focused, but only ONE input is mounted: resolve to it instead of
     // demanding a tap or a testID. The refusal to guess exists to stop text
     // landing in the WRONG field, and a wrong field needs a second candidate to
@@ -486,6 +584,11 @@ function prelude(query: InputQuery | undefined): string {
       // resolving it would be a guess between them.
       reason = 'testID "' + wantTestID + '" is on a wrapper around ' + __eb_wrapHits.length +
         ' of the ' + __eb_inputs.length + ' mounted input(s), not on any one of them — target the field itself by placeholder or label (textMatch=), or pass index';
+    } else if (__eb_excludedBy !== null && __eb_tidHits.length > 0) {
+      // The testID is right; another filter threw the field out. "did you mean" here pushed agents to change a correct testID.
+      var tidAt = [];
+      for (i = 0; i < __eb_tidHits.length; i++) tidAt.push(__eb_inputs.indexOf(__eb_tidHits[i]));
+      reason = 'testID "' + wantTestID + '" matched ' + __eb_tidHits.length + ' input(s) (index ' + tidAt.join(", ") + '), but ' + __eb_excludedBy + ' excluded them; drop or fix that filter';
     } else if (wantTestID !== null) {
       var wid = String(wantTestID).toLowerCase();
       var anyTestID = false;
@@ -519,9 +622,10 @@ function prelude(query: InputQuery | undefined): string {
     };
   }
 
-  var __eb_index = ${typeof query?.index === "number" ? String(query.index) : "null"};
   // A pinned tag already names ONE field, so an index carried over from the original query does not apply to it — the index chose among the PREDICATE's matches, and there is only ever one match for a tag. Left in, "index 2" against a single pinned match reports "index 2 is out of range — 1 input(s) matched": a failure invented by the pin, on a call that had just resolved correctly. The index keeps its meaning on the fall-through, where the predicate is doing the matching again.
   if (__eb_pinned) __eb_index = null;
+  // One match already names the field, so an index has nothing left to choose. Telemetry 30d to 2026-12-14: 15 of 19 "index N is out of range" failures were index=1 on a target that matched exactly one input (testID=sign-in-email-input, 1 of 3 mounted): agents copy the index from the screen-wide list or count from 1.
+  if (__eb_matches.length === 1) __eb_index = null;
   var __eb_pick = __eb_index === null ? 0 : __eb_index;
   if (__eb_index !== null) {
     if (__eb_index < 0 || __eb_index >= __eb_matches.length) {
@@ -576,8 +680,7 @@ function prelude(query: InputQuery | undefined): string {
   var __eb_props_host = __eb_props(__eb_host);
   var __eb_placeholder = __eb_props_host && __eb_props_host.placeholder != null
     ? String(__eb_props_host.placeholder) : null;
-  var __eb_maxLength = __eb_props_host && typeof __eb_props_host.maxLength === "number"
-    ? __eb_props_host.maxLength : null;
+  var __eb_maxLength = __eb_maxLen(__eb_host);
   var __eb_keyboardType = __eb_props_host && __eb_props_host.keyboardType != null
     ? String(__eb_props_host.keyboardType) : null;
   var __eb_secure = !!(__eb_props_host && __eb_props_host.secureTextEntry);
@@ -631,7 +734,14 @@ export function buildInputExpression(op: InputOp, query?: InputQuery): string {
   for (var ai = 0; ai < __eb_inputs.length && __eb_all.length < 12; ai++) {
     __eb_all.push(__eb_describe(__eb_inputs[ai], ai));
   }
-  return { ${BASE}, ok: true, allInputs: __eb_all };`;
+  var __eb_at = __eb_inputs.indexOf(__eb_host);
+  var __eb_boxes = [];
+  for (var bi = __eb_at; bi < __eb_inputs.length && __eb_maxLen(__eb_inputs[bi]) === 1; bi++) {
+    var bp = __eb_pub(__eb_inputs[bi]);
+    if (!bp || bp.__nativeTag == null) break;
+    __eb_boxes.push(bp.__nativeTag);
+  }
+  return { ${BASE}, ok: true, allInputs: __eb_all, inputIndex: __eb_at, boxTags: __eb_boxes };`;
             break;
 
         case "read":
@@ -643,7 +753,8 @@ export function buildInputExpression(op: InputOp, query?: InputQuery): string {
             action = `
   if (__eb_pubi && typeof __eb_pubi.focus === "function") {
     __eb_pubi.focus();
-    return { ${BASE}, focused: true, ok: true, via: "publicInstance.focus" };
+    // Whether focus took, not that it was asked for: textEntry types keystrokes only into a field that holds focus.
+    return { ${BASE}, focused: typeof __eb_pubi.isFocused === "function" ? !!__eb_pubi.isFocused() : true, ok: true, via: "publicInstance.focus" };
   }
   return { ${BASE}, ok: false, via: "input exposes no focus() method" };`;
             break;

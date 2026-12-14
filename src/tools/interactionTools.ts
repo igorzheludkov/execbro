@@ -1299,15 +1299,15 @@ export function registerInteractionTools(server: McpServer): void {
                 component: z
                     .string()
                     .optional()
-                    .describe("Target by React component name (case-insensitive substring), e.g. 'FormInput'. Use when there is no testID."),
+                    .describe("Target by React component name (case-insensitive substring), e.g. 'FormInput'. On React Native targets it combines with testID and textMatch: every filter given must match; a bare 'TextInput' is ignored when another target is given."),
                 textMatch: z
                     .string()
                     .optional()
-                    .describe("Target by the field's visible label, placeholder, or current value (case-insensitive substring). NOTE: this picks WHICH field to write to; `text` is what gets written."),
+                    .describe("Target by the field's current value, placeholder, accessibilityLabel or visible label (including a label rendered next to it), falling back to whole words of the testID; case-insensitive substring. On React Native targets: if several match and exactly one matches exactly, that one wins, and when a testID is also given and names exactly one field, the testID wins over a textMatch that does not match it. NOTE: this picks WHICH field to write to; `text` is what gets written."),
                 index: z
                     .number()
                     .optional()
-                    .describe("Zero-based choice when the target matches several inputs. The response's candidate list gives the indexes."),
+                    .describe("Zero-based choice among the inputs the target matched; on React Native targets ignored when it matches exactly one. With no testID/component/textMatch: the focused field wins and index is ignored; only when nothing is focused does it index all mounted inputs in mount order. The response's candidate list gives the indexes."),
                 replace: z
                     .boolean()
                     .optional()
@@ -1340,8 +1340,13 @@ export function registerInteractionTools(server: McpServer): void {
             // Chromium: DOM targeting plus Input.insertText. native:true skips it, since that asks for the OS layer (a system dialog).
             const chromeApp = native === true ? null : chromiumAppFor("input_text", device);
             if (chromeApp) {
-                return formatTextEntryResponse(
-                    await chromiumInputText(chromeApp, { text, testID, component, textMatch, index, replace })
+                // Telemetry (30d to 2026-12-14): 41 chromium failures carried no arguments, since this path skipped the decoration.
+                const chromeResult = await chromiumInputText(chromeApp, { text, testID, component, textMatch, index, replace });
+                return await decorateTextEntryTelemetry(
+                    formatTextEntryResponse(chromeResult),
+                    chromeResult,
+                    { text, testID, component, textMatch, index, replace },
+                    null
                 );
             }
             const resolved = await resolveDeviceTarget(device);
@@ -1350,16 +1355,18 @@ export function registerInteractionTools(server: McpServer): void {
             // pymobiledevice3's virtual HID keyboard, and the read-back comes from
             // RN's own record of what native typed (lastNativeText).
             const phone = await physicalTargetFor(resolved, device);
-            if (phone) {
-                if (native === true) {
-                    const typed = await physicalIosType(phone, text);
-                    return {
-                        content: [{ type: "text" as const, text: typed.success
-                            ? `Typed ${text.length} character(s) into the focused field on ${phone.name} (physical iPhone). Not verified: native mode has no field to read back.`
-                            : `Error: ${typed.error}` }],
-                        isError: !typed.success
-                    };
-                }
+            if (phone && native === true) {
+                const typed = await physicalIosType(phone, text);
+                return {
+                    content: [{ type: "text" as const, text: typed.success
+                        ? `Typed ${text.length} character(s) into the focused field on ${phone.name} (physical iPhone). Not verified: native mode has no field to read back.`
+                        : `Error: ${typed.error}` }],
+                    isError: !typed.success
+                };
+            }
+            // An iPhone with no USB path still takes the React write, which runs over Metro alone. Telemetry (30d to 2026-12-14): 7 failures on this error, and every one of those sessions gave up on input_text.
+            const phoneOverMetroOnly = !phone && !resolved.ok && resolved.error.physicalIos === true && native !== true;
+            if (phone || phoneOverMetroOnly) {
                 const query = { testID, component, textMatch, index };
                 let typedOnce = false;
                 const phoneResult = await enterText(
@@ -1367,7 +1374,9 @@ export function registerInteractionTools(server: McpServer): void {
                     {
                         runOp: (op, q, dev) => runInputOp(op, q, dev),
                         // Only the first write lands in a just-focused field; a retry types into a focused one.
-                        typeHid: (t) => physicalIosType(phone, t, !typedOnce && (typedOnce = true)),
+                        typeHid: phone
+                            ? (t) => physicalIosType(phone, t, !typedOnce && (typedOnce = true))
+                            : async () => ({ success: false, error: "no keystroke path to the physical iPhone (USB / pymobiledevice3 unavailable); only the React write path is available" }),
                         readNativeFields: async () => {
                             const r = await runInputOp({ kind: "read" }, query, device);
                             if (!r.found) return { fields: [], error: r.reason };
@@ -1383,8 +1392,9 @@ export function registerInteractionTools(server: McpServer): void {
                     dismissAfter === true ? await dismissAfterEntry(formattedPhone, () => dismissKeyboard(device)) : formattedPhone,
                     phoneResult,
                     { text, testID, component, textMatch, index, replace },
-                    "ios",
-                    phone.udid
+                    // No USB means no screenshot of the phone; "ios" without a UDID would capture whichever simulator is booted.
+                    phone ? "ios" : null,
+                    phone?.udid
                 );
             }
 
@@ -1518,7 +1528,8 @@ async function decorateTextEntryTelemetry(
     response: { content: Array<{ type: "text"; text: string }>; isError?: boolean },
     r: TextEntryResult,
     args: Record<string, unknown>,
-    platform: "ios" | "android",
+    // null: no native screen to capture (chromium, or a phone without USB), so the artifact is skipped and only the telemetry columns are set.
+    platform: "ios" | "android" | null,
     udid?: string
 ): Promise<Record<string, unknown>> {
     const out: Record<string, unknown> = { ...response };
@@ -1544,7 +1555,7 @@ async function decorateTextEntryTelemetry(
     // Worth a screenshot: a miss we cannot explain from the message alone, a
     // wrong write, or an unconfirmable one. Not a connection failure — there is
     // nothing on screen to see, and tap excludes those for the same reason.
-    if (axes.artifactOutcome === null) return out;
+    if (axes.artifactOutcome === null || platform === null) return out;
 
     const { captureInputArtifact } = await import("../core/inputArtifact.js");
     const { categorizeError } = await import("../core/telemetry.js");

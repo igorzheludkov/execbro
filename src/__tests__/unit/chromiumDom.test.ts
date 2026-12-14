@@ -34,6 +34,7 @@ function wire(e: FakeEl): void {
     const node = e as unknown as Record<string, unknown>;
     node.id = e.attrs.id ?? "";
     node.isConnected = true;
+    node.parentElement = e.parent ?? null;
     node.getAttribute = (n: string) => e.attrs[n] ?? null;
     node.getBoundingClientRect = () => {
         const r = e.hidden ? { x: 0, y: 0, width: 0, height: 0 } : (e.rect ?? { x: 10, y: 10, width: 100, height: 20 });
@@ -133,6 +134,52 @@ describe("DOM collector, input mode on a wrapper", () => {
         const wrap = el("DIV", { attrs: { "data-testid": "email" } }, [el("INPUT", { type: "email", value: "" }), el("BUTTON", { type: "submit" })]);
         mount(el("BODY", {}, [wrap]));
         expect(collect({ mode: "input", testID: "email" }).candidates.map((c) => c.tag)).toEqual(["input"]);
+    });
+});
+
+describe("DOM collector, input mode on a rich-text editor", () => {
+    // Telemetry: one Lexical editor came back as "2 fields match this target" (the host and a wrapper inside it).
+    const editor = () => {
+        const p = el("P", { isContentEditable: true, innerText: "\uFEFF\n\nEnviar mensagem para Matriz v5" });
+        const inner = el("DIV", { isContentEditable: true, innerText: "\uFEFF\n\nEnviar mensagem para Matriz v5" }, [p]);
+        const host = el("DIV", { isContentEditable: true, innerText: "\uFEFF\n\nEnviar mensagem para Matriz v5", attrs: { "aria-label": "Enviar mensagem para Matriz v5" } }, [inner]);
+        return { host, inner, p };
+    };
+
+    it("lists the editing host once, not every node inside it", () => {
+        const { host } = editor();
+        mount(el("BODY", {}, [host]));
+        expect(collect({ mode: "input", textMatch: "Enviar mensagem" }).candidates).toHaveLength(1);
+        expect(collect({ mode: "input", textMatch: "Enviar mensagem" }).candidates[0].label).toBe("Enviar mensagem para Matriz v5");
+    });
+
+    it("resolves a testID on a node inside the editor to its host", () => {
+        const { host, inner } = editor();
+        inner.attrs["data-testid"] = "composer-inner";
+        mount(el("BODY", {}, [host]));
+        collect({ mode: "input", testID: "composer-inner" });
+        expect(g.__eb_domTargets).toEqual([host]);
+    });
+
+    it("an untargeted call takes the focused editor even when focus sits on a node inside it", () => {
+        const { host, p } = editor();
+        mount(el("BODY", {}, [host]));
+        (g.document as Record<string, unknown>).activeElement = p;
+        expect(collect({ mode: "input" }).focused).toBe(true);
+        expect(g.__eb_domTargets).toEqual([host]);
+    });
+
+    it("an untargeted call follows focus into an open shadow root and keeps a 0x0 focused field", () => {
+        const field = el("TEXTAREA", { value: "", hidden: true });
+        const shadowHost = el("X-EDITOR");
+        mount(el("BODY", {}, [shadowHost]));
+        wire(field);
+        (shadowHost as unknown as Record<string, unknown>).shadowRoot = { activeElement: field };
+        (g.document as Record<string, unknown>).activeElement = shadowHost;
+        const r = collect({ mode: "input" });
+        expect(r.focused).toBe(true);
+        expect(r.total).toBe(1);
+        expect(g.__eb_domTargets).toEqual([field]);
     });
 });
 
