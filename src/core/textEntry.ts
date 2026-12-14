@@ -568,6 +568,16 @@ export async function enterText(args: EnterTextArgs, deps: TextEntryDeps): Promi
         if (otherFieldText(landed)) landed = undefined;
     }
 
+    // ASCII keystrokes came back in another script: the simulator's active keyboard layout (Cyrillic, CJK) re-mapped the US keycodes. Every keystroke retry repeats that, while the React write does not depend on the layout. setNative sets the whole value, so the garbage needs no clear (a clear after HID races the setNative and wipes it).
+    const remappedScript = typeof landed === "string" && landed !== desired && scriptOf(desired) === null ? scriptOf(landed) : null;
+    if (first.path === "hid" && remappedScript !== null) {
+        keystrokes = false;
+        kbNote += ` NOTE: the simulator's keyboard layout re-mapped the keystrokes into ${remappedScript}, so the text was written with setNativeProps+onChangeText instead. Switch the simulator to a Latin layout to type real keystrokes.`;
+        first = await write(false);
+        if (!first.ok) return { success: false, path: first.path, error: first.error ?? "write failed" };
+        landed = await readBack();
+    }
+
     // Could not read the field at all — say so instead of guessing either way.
     if (landed === undefined) {
         const keyboard = await deps.raise?.();

@@ -941,6 +941,38 @@ describe("a keystroke failure falls back to the React write", () => {
     });
 });
 
+describe("a keyboard layout that re-maps keystrokes falls back to the React write", () => {
+    // The field reads `before` until keystrokes are typed, then the remapped text, then what React wrote once setNative has run.
+    function remapping(before: string, remapped: string, written: string) {
+        const state = { typed: false, native: false };
+        const runOp = jest.fn(async (op: InputOp) => {
+            if (op.kind === "setNative") state.native = true;
+            return op.kind === "find" ? found({ controlled: false, hasOnChangeText: true, value: null, testID: "notes" }) : found();
+        });
+        const typeHid = jest.fn(async () => { state.typed = true; return { success: true }; });
+        const readNativeFields = jest.fn(async () => ({ fields: [{ id: "notes", text: state.native ? written : state.typed ? remapped : before, focused: true }] }));
+        return { runOp, typeHid, readNativeFields };
+    }
+
+    it("writes with setNativeProps+onChangeText once, instead of retrying keystrokes into the same layout", async () => {
+        const { runOp, typeHid, readNativeFields } = remapping("", "Руда тщеуі", "hello notes");
+        const d = deps([], { runOp, typeHid, readNativeFields, delay: jest.fn(async () => {}) });
+        const r = await enterText({ text: "hello notes", testID: "notes" }, d);
+        expect(r).toMatchObject({ success: true, path: "native", verified: true, value: "hello notes" });
+        expect(r.note).toContain("re-mapped the keystrokes into Cyrillic");
+        expect(r.retried).toBeFalsy();
+        expect(d.typeHid).toHaveBeenCalledTimes(1);
+        expect(opsOf(d)).not.toContain("clear");
+    });
+
+    it("leaves a non-Latin field alone: text already in that script is not a remap", async () => {
+        const { runOp, typeHid, readNativeFields } = remapping("Привіт", "Привіт hi", "Привіт hi");
+        const d = deps([], { runOp, typeHid, readNativeFields, delay: jest.fn(async () => {}) });
+        await enterText({ text: " hi", testID: "notes" }, d);
+        expect(opsOf(d)).not.toContain("setNative");
+    });
+});
+
 describe("OTP boxes (telemetry 30d to 2026-12-14)", () => {
     // Six controlled one-character boxes at mount-order indexes 0..5, tags 10..15. `goneAfter` unmounts every box once that many are filled.
     function boxes(goneAfter = Infinity, maxLength: number | null = 1, spread = false) {
