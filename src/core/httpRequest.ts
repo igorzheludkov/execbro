@@ -108,6 +108,15 @@ export function resolveAuth(
             "origin_binding",
         );
     }
+    // Same host is not same origin. Plain http to a host the credential was
+    // seen on over https (or over an unrecorded scheme) puts it on the wire in
+    // clear text. http to https is an upgrade and stays allowed.
+    if (new URL(url).protocol === "http:" && entry.scheme !== "http:") {
+        throw new UserInputError(
+            `Credential "${entry.handle}" was observed on ${entry.scheme === "https:" ? "https" : "an unrecorded scheme"} and will not be sent over plain http to ${target}. Use https://${target}.`,
+            "origin_binding",
+        );
+    }
 
     return { name, value: scheme ? `${scheme} ${entry.value}` : entry.value, note: vaultStaleness(entry) };
 }
@@ -162,6 +171,11 @@ export async function issueHttpRequest(args: HttpRequestArgs): Promise<string> {
             method: args.method,
             headers,
             body,
+            // fetch would follow a redirect to another host and carry a custom
+            // credential header (X-API-Key) along; undici strips only
+            // Authorization. With a credential attached the 3xx comes back
+            // instead, and calling its location runs origin binding again.
+            redirect: value ? "manual" : "follow",
             signal: AbortSignal.timeout(TIMEOUT_MS),
         });
     } catch (error) {
@@ -188,6 +202,9 @@ export async function issueHttpRequest(args: HttpRequestArgs): Promise<string> {
     ];
     if (bounded.budget.truncated) {
         parts.push(`[bounded: ${bounded.budget.originalBytes} -> ${bounded.budget.returnedBytes} chars]`);
+    }
+    if (value && res.status >= 300 && res.status < 400) {
+        parts.push("NOTE: redirect not followed, because a vaulted credential is attached. Call the location header's URL to follow it; the credential is sent there only if it is bound to that origin.");
     }
     if (note) parts.push(`WARNING: ${note}`);
     return parts.join("\n");

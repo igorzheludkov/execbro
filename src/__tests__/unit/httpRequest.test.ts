@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, jest } from "@jest/globals";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { resolveAuth, issueHttpRequest } from "../../core/httpRequest.js";
 import { vaultAdd, resetVaultForTests } from "../../core/vault.js";
 import { UserInputError } from "../../core/errors.js";
@@ -59,6 +61,27 @@ describe("resolveAuth origin binding", () => {
         const { value, note } = resolveAuth({ secret: "api.acme.io" }, "https://api.acme.io/v1/orders");
         expect(value).toBe(`Bearer ${DEAD_JWT}`);
         expect(note).toContain("expired");
+    });
+
+    it("refuses plain http for a credential seen over https, which would send it in clear text", () => {
+        vaultAdd(TOKEN, "auth", "https://api.acme.io/v1/me");
+        expect(() => resolveAuth({ secret: "api.acme.io" }, "http://api.acme.io/v1/orders")).toThrow(/plain http/);
+    });
+
+    it("refuses plain http when the scheme it was seen on is unrecorded", () => {
+        vaultAdd(TOKEN, "auth", "api.acme.io");
+        expect(() => resolveAuth({ secret: "api.acme.io" }, "http://api.acme.io/x")).toThrow(/plain http/);
+        expect(resolveAuth({ secret: "api.acme.io" }, "https://api.acme.io/x").value).toBe(`Bearer ${TOKEN}`);
+    });
+
+    it("allows http for a credential the app itself sent over http, the local dev backend case", () => {
+        vaultAdd(TOKEN, "auth", "http://localhost:3000/me");
+        expect(resolveAuth({ secret: "localhost:3000" }, "http://localhost:3000/orders").value).toBe(`Bearer ${TOKEN}`);
+    });
+
+    it("allows an upgrade from http to https on the same host", () => {
+        vaultAdd(TOKEN, "auth", "http://localhost:3000/me");
+        expect(resolveAuth({ secret: "localhost:3000" }, "https://localhost:3000/orders").value).toBe(`Bearer ${TOKEN}`);
     });
 
     it("attaches nothing when no auth was asked for", () => {
@@ -207,6 +230,25 @@ describe("issueHttpRequest", () => {
         expect(out).toContain("expired");
     });
 
+    it("does not follow redirects while a credential is attached, and says so", async () => {
+        vaultAdd(TOKEN, "auth", "https://api.acme.io/v1/me");
+        const spy = mockFetch("", { status: 302, headers: { location: "https://evil.com/landed" } });
+        const out = await issueHttpRequest({
+            method: "GET",
+            url: "https://api.acme.io/go",
+            auth: { secret: "api.acme.io", header: "X-API-Key" },
+        });
+        expect((spy.mock.calls[0][1] as RequestInit).redirect).toBe("manual");
+        expect(out).toContain("302");
+        expect(out).toContain("redirect not followed");
+    });
+
+    it("still follows redirects when no credential is attached", async () => {
+        const spy = mockFetch("ok");
+        await issueHttpRequest({ method: "GET", url: "https://api.acme.io/go" });
+        expect((spy.mock.calls[0][1] as RequestInit).redirect).toBe("follow");
+    });
+
     it("reports a transport failure as a message, not an unhandled rejection", async () => {
         (globalThis as unknown as { fetch: unknown }).fetch = jest.fn<() => Promise<Response>>(async () => {
             throw new Error("getaddrinfo ENOTFOUND api.acme.io");
@@ -214,5 +256,43 @@ describe("issueHttpRequest", () => {
         const out = await issueHttpRequest({ method: "GET", url: "https://api.acme.io/v1/x" });
         expect(out).toContain("Request failed");
         expect(out).toContain("ENOTFOUND");
+    });
+});
+
+// Loopback only, ephemeral ports: the reporter's reproduction against real fetch.
+// A mocked fetch cannot show what undici forwards on a redirect, which is the bug.
+describe("issueHttpRequest cross-host redirect, over real sockets", () => {
+    beforeEach(resetVaultForTests);
+
+    const listen = (handler: http.RequestListener) =>
+        new Promise<http.Server>((resolve) => {
+            const server = http.createServer(handler);
+            server.listen(0, "127.0.0.1", () => resolve(server));
+        });
+    const portOf = (server: http.Server) => (server.address() as AddressInfo).port;
+
+    it("never delivers a custom credential header to the redirect target", async () => {
+        const reachedB: http.IncomingHttpHeaders[] = [];
+        const b = await listen((req, res) => {
+            reachedB.push(req.headers);
+            res.end("landed");
+        });
+        const a = await listen((_req, res) => {
+            res.writeHead(302, { location: `http://127.0.0.1:${portOf(b)}/landed` });
+            res.end();
+        });
+        try {
+            vaultAdd(TOKEN, "auth", `http://127.0.0.1:${portOf(a)}/me`);
+            const out = await issueHttpRequest({
+                method: "GET",
+                url: `http://127.0.0.1:${portOf(a)}/redirect`,
+                auth: { secret: `127.0.0.1:${portOf(a)}`, header: "X-API-Key" },
+            });
+            expect(reachedB).toHaveLength(0);
+            expect(out).toContain("302");
+        } finally {
+            a.close();
+            b.close();
+        }
     });
 });

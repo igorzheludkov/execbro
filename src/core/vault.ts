@@ -36,6 +36,13 @@ export interface VaultEntry {
     kind: string;
     /** Host the value was observed on, when there was one. */
     origin?: string;
+    /**
+     * "http:" or "https:" when the origin was a URL. Kept apart from `origin`
+     * because handles and slots are named by host. A credential seen over https
+     * must not be sent over plain http to the same host: that is the clear-text
+     * downgrade, and comparing hosts alone allowed it.
+     */
+    scheme?: string;
     value: string;
     firstSeen: number;
     lastSeen: number;
@@ -83,6 +90,16 @@ function hostOf(origin: string): string {
         return new URL(origin).host || origin;
     } catch {
         return origin;
+    }
+}
+
+/** The URL scheme of an origin, only when it is http or https. A bare host has none. */
+function schemeOf(origin: string): string | undefined {
+    try {
+        const { protocol } = new URL(origin);
+        return protocol === "https:" || protocol === "http:" ? protocol : undefined;
+    } catch {
+        return undefined;
     }
 }
 
@@ -142,7 +159,10 @@ export function vaultAdd(value: string, kind: string, origin?: string): string |
     const existing = byHash.get(key);
     if (existing) {
         existing.lastSeen = Date.now();
-        if (!existing.origin && origin) existing.origin = hostOf(origin);
+        if (!existing.origin && origin) {
+            existing.origin = hostOf(origin);
+            existing.scheme = schemeOf(origin);
+        }
         if (existing.origin) slots.set(existing.origin, key);
         return existing.handle;
     }
@@ -153,6 +173,7 @@ export function vaultAdd(value: string, kind: string, origin?: string): string |
         handle: assignHandle(kind, host),
         kind,
         origin: host,
+        scheme: origin ? schemeOf(origin) : undefined,
         value,
         firstSeen: now,
         lastSeen: now,
