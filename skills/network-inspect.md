@@ -67,8 +67,7 @@ it. Run both and the difference tells you whether the server or the client is at
 fault. A 401 from `http_request` where `app_request` succeeds means the backend is
 enforcing attestation, which Node cannot satisfy by design.
 
-The vault is memory-only and each credential is bound to the origin it was seen
-on, so it is refused for any other host.
+The vault is memory-only and each credential is bound to the origin it was seen on, so it is refused for any other host, and for plain http when it was seen over https. With a credential attached a redirect comes back as the 3xx instead of being followed; call its location to follow it.
 
 For a cookie-authenticated session there is nothing to hand `http_request`: React
 Native has no JS cookie API, and the cookies live in the native jar (NSURLSession

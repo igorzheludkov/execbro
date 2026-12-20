@@ -510,8 +510,9 @@ server or the client is at fault. A 401 from http_request where app_request succ
 an answer: the backend is enforcing attestation (Firebase App Check cannot be satisfied from
 Node, by design).
 
-A credential is bound to the origin it was observed on and is refused for any other host, and
-the vault is memory-only — a server restart empties it, and a handle from an older transcript
+A credential is bound to the origin it was observed on and is refused for any other host, and for plain http when it was seen over https. While a credential is attached a redirect is returned, not followed: call its location to follow it, and binding is checked again there.
+
+The vault is memory-only — a server restart empties it, and a handle from an older transcript
 resolves to nothing.
 
 ## Key Tools
