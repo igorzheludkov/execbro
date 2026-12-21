@@ -59,3 +59,38 @@ describe("walkTextSnapshot", () => {
         expect(walk(root)).toEqual(["[switch:ON] Notifications"]);
     });
 });
+
+describe("walkTestIDs", () => {
+    it("collects testIDs of mounted elements, including inputs and texts", async () => {
+        const { walkTestIDs } = await import("../../core/textSnapshot.js");
+        const walkIds = new Function(`${TEXT_SNAPSHOT_HELPERS_JS}; var w = ${walkTestIDs.toString()}; return w;`)() as (root: F) => string[];
+        const root = tree(["RCTView", { testID: "screen" },
+            [TextInput, { testID: "email", onChangeText: () => {} }],
+            ["RCTText", { testID: "title" }, [null, "Hello"]]]);
+        expect(walkIds(root)).toEqual(["screen", "email", "title"]);
+    });
+
+    it("skips inactive navigator screens and LogBox, like the text walker", async () => {
+        const { walkTestIDs } = await import("../../core/textSnapshot.js");
+        const walkIds = new Function(`${TEXT_SNAPSHOT_HELPERS_JS}; var w = ${walkTestIDs.toString()}; return w;`)() as (root: F) => string[];
+        const LogBoxNotification = function LogBoxNotification() {};
+        const root = tree(["RCTView", {},
+            [Screen, { activityState: 0 }, ["RCTView", { testID: "hidden-tab" }]],
+            [LogBoxNotification, { testID: "logbox-btn" }],
+            ["RCTView", { testID: "visible" }]]);
+        expect(walkIds(root)).toEqual(["visible"]);
+    });
+});
+
+describe("buildTextSnapshotExpression({ testIDs: true })", () => {
+    it("is one parseable script", async () => {
+        const { buildTextSnapshotExpression } = await import("../../core/textSnapshot.js");
+        expect(() => new Function(buildTextSnapshotExpression({ testIDs: true }))).not.toThrow();
+        expect(buildTextSnapshotExpression({ testIDs: true })).toContain("testIDs: ids");
+    });
+
+    it("without testIDs builds an expression that returns no testIDs key", async () => {
+        const { buildTextSnapshotExpression } = await import("../../core/textSnapshot.js");
+        expect(buildTextSnapshotExpression()).not.toContain("testIDs");
+    });
+});

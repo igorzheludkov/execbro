@@ -72,29 +72,71 @@ export function walkTextSnapshot(root: any): string[] {
     return out;
 }
 
+/** Self-contained like walkTextSnapshot: testIDs of mounted, non-hidden elements, tree order. */
+export function walkTestIDs(root: any): string[] {
+    var out: string[] = [];
+    function nameOf(f: any): string | null {
+        if (!f || !f.type) return null;
+        if (typeof f.type === "string") return f.type;
+        return f.type.displayName || f.type.name || null;
+    }
+    function visit(f: any, d: number): void {
+        if (!f || d > 5000) return;
+        var name = nameOf(f);
+        var p = f.memoizedProps || {};
+        if (isLogBoxSubtree(name) || isHiddenNavigationScene(name, p)) return;
+        if (typeof p === "object" && typeof p.testID === "string" && p.testID) out.push(p.testID);
+        var c = f.child;
+        while (c) {
+            visit(c, d + 1);
+            c = c.sibling;
+        }
+    }
+    visit(root, 0);
+    return out;
+}
+
 export const TEXT_SNAPSHOT_HELPERS_JS = `${VISIBILITY_HELPERS_JS}\n${SECURE_VALUE_JS}`;
 
-export function buildTextSnapshotExpression(): string {
+export function buildTextSnapshotExpression(opts: { testIDs?: boolean } = {}): string {
+    const ids = opts.testIDs === true;
     return `(function(){
 ${buildNavHandlesSource()}
 ${buildRouteTableSource()}
 ${TEXT_SNAPSHOT_HELPERS_JS}
 var walk = ${walkTextSnapshot.toString()};
+${ids ? `var walkIds = ${walkTestIDs.toString()};` : ""}
 var roots = __eb_fiberRoots(false);
 var lines = [];
-for (var ri = 0; ri < roots.length; ri++) lines = lines.concat(walk(roots[ri].current));
+var ids = [];
+for (var ri = 0; ri < roots.length; ri++) {
+    lines = lines.concat(walk(roots[ri].current));
+    ${ids ? "ids = ids.concat(walkIds(roots[ri].current));" : ""}
+}
 var route = null;
 try { route = __eb_routeTable().current; } catch (e) {}
-return JSON.stringify({ route: route, lines: lines });
+return JSON.stringify({ route: route, lines: lines${ids ? ", testIDs: ids" : ""} });
 })()`;
+}
+
+export interface ScreenText {
+    route: string | null;
+    lines: string[];
+    testIDs: string[];
+}
+
+/** Unclipped lines (and testIDs when asked), bounded: no retry, no reconnect. */
+export async function readScreenText(device: string, opts: { timeoutMs: number; testIDs: boolean; tool: string }): Promise<ScreenText> {
+    const r = await executeInApp(buildTextSnapshotExpression({ testIDs: opts.testIDs }), false, {
+        timeoutMs: opts.timeoutMs, maxRetries: 0, autoReconnect: false, originatingToolName: opts.tool,
+    }, device);
+    if (!r.success || typeof r.result !== "string") throw new Error(r.error ?? "text snapshot read failed");
+    const parsed = JSON.parse(r.result) as { route: string | null; lines: string[]; testIDs?: string[] };
+    return { route: parsed.route, lines: parsed.lines, testIDs: parsed.testIDs ?? [] };
 }
 
 /** Bounded like get_timeline's reads: no retry, no reconnect, 3s. */
 export async function readTextSnapshot(device: string): Promise<OutcomeSnapshot> {
-    const r = await executeInApp(buildTextSnapshotExpression(), false, {
-        timeoutMs: 3000, maxRetries: 0, autoReconnect: false, originatingToolName: "action_outcome",
-    }, device);
-    if (!r.success || typeof r.result !== "string") throw new Error(r.error ?? "text snapshot read failed");
-    const parsed = JSON.parse(r.result) as { route: string | null; lines: string[] };
-    return snapshotFromLines(parsed.route, parsed.lines);
+    const s = await readScreenText(device, { timeoutMs: 3000, testIDs: false, tool: "action_outcome" });
+    return snapshotFromLines(s.route, s.lines);
 }
