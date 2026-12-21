@@ -227,6 +227,12 @@ waits up to 3s for requests the action started; any still running are listed as 
 get_timeline() shows the rest. Read the outcome before taking a screenshot: it usually answers
 "did it work". It is merged by time, so it says what happened during the action, not what caused it.
 
+When the outcome lists a request as pending, or the screen is still loading, call wait_for instead of
+reading the screen again: wait_for({ text: ["Welcome", "Invalid password"] }) returns as soon as either
+is on screen, and wait_for({ text: "Loading", gone: true }) when the spinner is gone. A match returns the
+screen text, so you can act on the new screen without get_screen_state. A timeout is a result:
+it reports the route, near misses, requests still in flight and the screen text.
+
 verification.meaningful says whether the screen visibly changed, and verification.regions gives the
 centres and sizes of the changed areas (screenshot pixels, same space as tap/inspect_at_point).
 verbose:true returns the raw pixel statistics, converted coordinates and query echo.

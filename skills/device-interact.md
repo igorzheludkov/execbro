@@ -142,6 +142,8 @@ Use `maxTraversalDepth` when `tap(component=...)` fails because the component is
 
 **Long press** — `mcp__execbro__tap` with `duration` (both platforms). See the Long press section above. `mcp__execbro__android_long_press` remains for Android coordinate holds with no React Native connection.
 
+**Wait** — `mcp__execbro__wait_for` blocks until text, a testID or a route is on screen (`gone:true` for a spinner going away). Use it when a tap's outcome lists a request as pending or the next screen is still loading, instead of repeated `get_screen_state` reads or a sleep. `text` takes an array for "success or error": `wait_for({ text: ["Welcome", "Invalid password"] })`. A match returns the screen text; a timeout is a result with the route, near misses, in-flight requests and the screen text.
+
 **Swipe/scroll** — `mcp__execbro__swipe`, cross-platform:
 - `swipe(direction="up")` scrolls to reveal content below; `"down"`/`"left"`/`"right"` also work, and a bare `swipe()` defaults to `"up"`
 - `distance` is in screenshot pixels (default 33% of the axis); pass all four of `startX`/`startY`/`endX`/`endY` for a coordinate-precise gesture, which takes precedence over `direction`

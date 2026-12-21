@@ -146,6 +146,7 @@ See the [full tool reference](docs/tools.md) for all tools with descriptions. Ke
 | `get_screen_state`                      | **Orientation snapshot** — active route, overlays, and every element with a tap-ready `(x, y)` |
 | `get_screen_layout`                     | Screen map of visible components with positions, sizes, and text content                 |
 | `tap`                                   | **Unified tap** — auto-detects platform, tries fiber → accessibility → OCR → coordinates. Also taps a USB iPhone on iOS 27+, by coordinates or testID/text/component |
+| `wait_for`                              | Waits until text (any of several), a testID or a route is on screen, or gone. Returns the screen text on a match; a timeout reports what is there instead |
 | `pinch`                                 | **Real two-finger pinch-to-zoom** — Android emulator only (iOS in progress)              |
 | `input_text`                            | Type text — targets and focuses a field itself, or `native:true` for whatever's focused. `replace:true` clears first (Fabric) |
 | `dismiss_keyboard`                      | Blur the focused input and close the on-screen keyboard                                  |
