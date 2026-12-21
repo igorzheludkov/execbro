@@ -88,7 +88,7 @@ export function registerNavigationTools(server: McpServer): void {
         {
             description:
                 "Wait until text, a testID or a route is on screen, or until text or a testID is gone. Blocks in the server and polls about every 250 ms, so one call replaces a loop of get_screen_state reads or a blind sleep.\n" +
-                "USE AFTER: a tap whose outcome lists a request as pending, a spinner or toast, a timer, a deep link or a cold launch. tap's outcome already waits up to 3s for what the tap started; wait_for is for anything slower.\n" +
+                "WHEN TO USE: after a tap whose outcome lists a request as pending, a spinner or toast, a timer, a deep link or a cold launch. tap's outcome already waits up to 3s for what the tap started; wait_for is for anything slower.\n" +
                 "MATCHING: text is a case-sensitive substring of one line of visible text; pass several to wait for whichever comes first (success or error). testID and route are exact. All given conditions must hold at once. gone:true waits for text and testID to be absent.\n" +
                 "ON SCREEN means mounted and not on a hidden navigation screen, not inside the viewport: a line scrolled out of view still counts.\n" +
                 "RETURNS the screen text of the matching read, so the next step (typing into the form that just appeared) needs no get_screen_state call.\n" +
