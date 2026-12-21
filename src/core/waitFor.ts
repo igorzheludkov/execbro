@@ -17,6 +17,24 @@ export interface WaitDeps { now(): number; sleep(ms: number): Promise<void>; rea
 export interface WaitResult { matched: boolean; waitedMs: number; reads: number; failed: number; last: ScreenText | null; lastError?: string }
 export interface InFlight { method: string; url: string; ageMs: number }
 
+const IN_FLIGHT_MAX = 5;
+
+/**
+ * Requests of the current run that have not completed and started within the window. A request
+ * in flight when the app reloaded or crashed never completes, so without the epoch and age
+ * filters it would be listed on every later timeout as if the backend were hanging.
+ */
+export function inFlightRequests(
+    requests: Array<{ method: string; url: string; timestamp: Date; epoch: number; completed?: boolean }>,
+    opts: { epoch: number; now: number; windowMs: number }
+): { list: InFlight[]; more: number } {
+    const all = requests
+        .filter((r) => !r.completed && r.epoch === opts.epoch && opts.now - r.timestamp.getTime() <= opts.windowMs)
+        .map((r) => ({ method: r.method, url: r.url, ageMs: opts.now - r.timestamp.getTime() }))
+        .sort((a, b) => a.ageMs - b.ageMs);
+    return { list: all.slice(0, IN_FLIGHT_MAX), more: Math.max(0, all.length - IN_FLIGHT_MAX) };
+}
+
 export function conditionsHold(s: ScreenText, c: WaitConditions): boolean {
     if (c.route !== undefined && s.route !== c.route) return false;
     // null = not asked about.
@@ -57,7 +75,7 @@ function describeConditions(c: WaitConditions): string {
     return (c.gone ? "gone: " : "") + parts.join(", ");
 }
 
-export function formatWaitReport(c: WaitConditions, r: WaitResult, inFlight: InFlight[]): string {
+export function formatWaitReport(c: WaitConditions, r: WaitResult, inFlight: InFlight[], moreInFlight = 0): string {
     const route = r.last?.route ?? "unknown";
     const s = r.last;
     const screenText = s
@@ -83,6 +101,7 @@ export function formatWaitReport(c: WaitConditions, r: WaitResult, inFlight: InF
         }
     }
     for (const q of inFlight) out.push(`In flight: ${q.method} ${q.url}, started ${(q.ageMs / 1000).toFixed(1)} s ago`);
+    if (moreInFlight > 0) out.push(`In flight: ${moreInFlight} more`);
     if (r.lastError) out.push(`Last read error: ${r.lastError}`);
     return [...out, ...screenText].join("\n");
 }

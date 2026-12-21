@@ -115,7 +115,7 @@ for (var ri = 0; ri < roots.length; ri++) {
 }
 var route = null;
 try { route = __eb_routeTable().current; } catch (e) {}
-return JSON.stringify({ route: route, lines: lines${ids ? ", testIDs: ids" : ""} });
+return JSON.stringify({ route: route, lines: lines${ids ? ", testIDs: ids" : ""}, noRoots: roots.length === 0 });
 })()`;
 }
 
@@ -126,12 +126,17 @@ export interface ScreenText {
 }
 
 /** Unclipped lines (and testIDs when asked), bounded: no retry, no reconnect. */
-export async function readScreenText(device: string, opts: { timeoutMs: number; testIDs: boolean; tool: string }): Promise<ScreenText> {
+/**
+ * failOnNoRoots: a reloading or not-yet-rendered app has no fiber roots, and its read is an empty
+ * screen. For wait_for that is not "the text is gone", so it throws and the poll counts a failed read.
+ */
+export async function readScreenText(device: string, opts: { timeoutMs: number; testIDs: boolean; tool: string; failOnNoRoots?: boolean }): Promise<ScreenText> {
     const r = await executeInApp(buildTextSnapshotExpression({ testIDs: opts.testIDs }), false, {
         timeoutMs: opts.timeoutMs, maxRetries: 0, autoReconnect: false, originatingToolName: opts.tool,
     }, device);
     if (!r.success || typeof r.result !== "string") throw new Error(r.error ?? "text snapshot read failed");
-    const parsed = JSON.parse(r.result) as { route: string | null; lines: string[]; testIDs?: string[] };
+    const parsed = JSON.parse(r.result) as { route: string | null; lines: string[]; testIDs?: string[]; noRoots?: boolean };
+    if (opts.failOnNoRoots && parsed.noRoots) throw new Error("no React tree yet (the app is reloading or has not rendered)");
     return { route: parsed.route, lines: parsed.lines, testIDs: parsed.testIDs ?? [] };
 }
 

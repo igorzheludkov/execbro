@@ -5,10 +5,10 @@ import { performNavigation } from "../core/navigate.js";
 import { nativeAppFor, resolveConnectedAppByDevice } from "../core/connection.js";
 import { nativeNavigate } from "../core/nativeApp.js";
 import { readScreenText } from "../core/textSnapshot.js";
-import { pollUntil, formatWaitReport, type WaitConditions, type InFlight } from "../core/waitFor.js";
+import { pollUntil, formatWaitReport, inFlightRequests, type WaitConditions, type InFlight } from "../core/waitFor.js";
 import { withDeadline } from "../core/networkIdle.js";
 import { refreshMirror } from "../core/sdkMirrorPoller.js";
-import { networkBuffers } from "../core/state.js";
+import { networkBuffers, getEpoch } from "../core/state.js";
 import { delay } from "../core/jsExecute.js";
 
 export function registerNavigationTools(server: McpServer): void {
@@ -89,7 +89,7 @@ export function registerNavigationTools(server: McpServer): void {
             description:
                 "Wait until text, a testID or a route is on screen, or until text or a testID is gone. Blocks in the server and polls about every 250 ms, so one call replaces a loop of get_screen_state reads or a blind sleep.\n" +
                 "WHEN TO USE: after a tap whose outcome lists a request as pending, a spinner or toast, a timer, a deep link or a cold launch. tap's outcome already waits up to 3s for what the tap started; wait_for is for anything slower.\n" +
-                "MATCHING: text is a case-sensitive substring of one line of visible text; pass several to wait for whichever comes first (success or error). testID and route are exact. All given conditions must hold at once. gone:true waits for text and testID to be absent.\n" +
+                "MATCHING: text is a case-sensitive substring of one line of visible text; pass several to wait for whichever comes first (success or error). testID and route are exact; route is the focused screen's name, not a path. All given conditions must hold at once. gone:true waits for text and testID to be absent.\n" +
                 "ON SCREEN means mounted and not on a hidden navigation screen, not inside the viewport: a line scrolled out of view still counts.\n" +
                 "RETURNS the screen text of the matching read, so the next step (typing into the form that just appeared) needs no get_screen_state call.\n" +
                 "A TIMEOUT IS A RESULT, not an error: it reports the route, near misses (case or spacing), requests still in flight and the screen text.\n" +
@@ -98,7 +98,7 @@ export function registerNavigationTools(server: McpServer): void {
             inputSchema: {
                 text: z.union([z.string(), z.array(z.string()).min(1)]).optional().describe("Text to wait for; with an array, any one of them."),
                 testID: z.string().optional().describe("testID of an element to wait for."),
-                route: z.string().optional().describe("Route name or path, as navigate reports it."),
+                route: z.string().optional().describe("Current route name (the focused screen's name, e.g. \"Checkout\"), not an Expo Router path."),
                 gone: z.boolean().optional().describe("Wait for text and testID to be absent instead."),
                 timeoutMs: z.number().int().min(100).max(60000).optional().describe("Default 10000, max 60000."),
                 device: z.string().optional().describe("Target device name (substring match)."),
@@ -120,20 +120,19 @@ export function registerNavigationTools(server: McpServer): void {
             const result = await pollUntil(conditions, timeoutMs ?? 10000, {
                 now: () => Date.now(),
                 sleep: delay,
-                read: (ms) => readScreenText(deviceName, { timeoutMs: ms, testIDs: testID !== undefined, tool: "wait_for" }),
+                read: (ms) => readScreenText(deviceName, { timeoutMs: ms, testIDs: testID !== undefined, tool: "wait_for", failOnNoRoots: true }),
             });
             if (result.reads === result.failed) {
                 return { content: [{ type: "text", text: `Error: could not read the screen (${result.reads} reads failed). Last error: ${result.lastError}` }], isError: true };
             }
-            let inFlight: InFlight[] = [];
+            let inFlight: { list: InFlight[]; more: number } = { list: [], more: 0 };
             if (!result.matched) {
                 await withDeadline(refreshMirror(deviceName), 500);
-                const now = Date.now();
-                inFlight = (networkBuffers.get(deviceName)?.getAll({}) ?? [])
-                    .filter((r) => !r.completed)
-                    .map((r) => ({ method: r.method, url: r.url, ageMs: now - r.timestamp.getTime() }));
+                inFlight = inFlightRequests(networkBuffers.get(deviceName)?.getAll({}) ?? [], {
+                    epoch: getEpoch(deviceName), now: Date.now(), windowMs: (timeoutMs ?? 10000) + 30000,
+                });
             }
-            return { content: [{ type: "text", text: formatWaitReport(conditions, result, inFlight) }] };
+            return { content: [{ type: "text", text: formatWaitReport(conditions, result, inFlight.list, inFlight.more) }] };
         }
     );
 }

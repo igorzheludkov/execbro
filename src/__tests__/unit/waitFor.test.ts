@@ -1,5 +1,5 @@
 import { describe, it, expect } from "@jest/globals";
-import { conditionsHold, pollUntil, formatWaitReport, type WaitConditions, type WaitDeps } from "../../core/waitFor.js";
+import { conditionsHold, pollUntil, formatWaitReport, inFlightRequests, type WaitConditions, type WaitDeps } from "../../core/waitFor.js";
 import type { ScreenText } from "../../core/textSnapshot.js";
 
 const screen = (lines: string[], route: string | null = "Home", testIDs: string[] = []): ScreenText => ({ route, lines, testIDs });
@@ -116,5 +116,30 @@ describe("formatWaitReport", () => {
         const text = formatWaitReport({ text: ["Row 0"] }, { matched: true, waitedMs: 0, reads: 1, failed: 0, last: screen(lines) }, []);
         expect(text).toContain("Screen text (40 of 50 lines):");
         expect(text).not.toContain("Row 40");
+    });
+});
+
+describe("inFlightRequests", () => {
+    const now = 1_000_000;
+    const req = (id: string, ageMs: number, epoch: number, completed = false) =>
+        ({ requestId: id, method: "GET", url: `https://x/${id}`, timestamp: new Date(now - ageMs), epoch, completed }) as never;
+
+    it("lists only incomplete requests of the current run that started within the window, newest first", () => {
+        const out = inFlightRequests([req("old-run", 1000, 1), req("ancient", 600_000, 2), req("done", 1000, 2, true), req("a", 5000, 2), req("b", 1000, 2)], { epoch: 2, now, windowMs: 40_000 });
+        expect(out.list.map((r) => r.url)).toEqual(["https://x/b", "https://x/a"]);
+        expect(out.more).toBe(0);
+    });
+
+    it("caps the list at 5 and counts the rest", () => {
+        const many = Array.from({ length: 8 }, (_, i) => req(`r${i}`, 1000 + i, 3));
+        const out = inFlightRequests(many, { epoch: 3, now, windowMs: 40_000 });
+        expect(out.list).toHaveLength(5);
+        expect(out.more).toBe(3);
+    });
+
+    it("the report says how many more", () => {
+        const text = formatWaitReport({ text: ["x"] }, { matched: false, waitedMs: 1, reads: 1, failed: 0, last: screen([]) },
+            [{ method: "GET", url: "https://x/a", ageMs: 1000 }], 3);
+        expect(text).toContain("In flight: 3 more");
     });
 });
