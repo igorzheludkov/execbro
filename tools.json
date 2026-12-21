@@ -1,6 +1,6 @@
 {
     "generatedFrom": "toolRegistry",
-    "count": 68,
+    "count": 69,
     "tools": [
         "activate_license",
         "android_key_event",
@@ -69,7 +69,8 @@
         "send_feedback",
         "swipe",
         "tap",
-        "vault_capture"
+        "vault_capture",
+        "wait_for"
     ],
     "params": {
         "activate_license": [
@@ -503,6 +504,14 @@
             "device",
             "expression",
             "origin"
+        ],
+        "wait_for": [
+            "device",
+            "gone",
+            "route",
+            "testID",
+            "text",
+            "timeoutMs"
         ]
     }
 }
