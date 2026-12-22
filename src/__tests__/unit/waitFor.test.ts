@@ -1,5 +1,5 @@
 import { describe, it, expect } from "@jest/globals";
-import { conditionsHold, pollUntil, formatWaitReport, inFlightRequests, type WaitConditions, type WaitDeps } from "../../core/waitFor.js";
+import { WAIT_MAX_MS, READ_CAP_MS, conditionsHold, pollUntil, formatWaitReport, inFlightRequests, type WaitConditions, type WaitDeps } from "../../core/waitFor.js";
 import type { ScreenText } from "../../core/textSnapshot.js";
 
 const screen = (lines: string[], route: string | null = "Home", testIDs: string[] = []): ScreenText => ({ route, lines, testIDs });
@@ -141,5 +141,12 @@ describe("inFlightRequests", () => {
         const text = formatWaitReport({ text: ["x"] }, { matched: false, waitedMs: 1, reads: 1, failed: 0, last: screen([]) },
             [{ method: "GET", url: "https://x/a", ageMs: 1000 }], 3);
         expect(text).toContain("In flight: 3 more");
+    });
+});
+
+describe("WAIT_MAX_MS", () => {
+    it("leaves room under the MCP SDK's 60 s default request timeout for the last read and the report", () => {
+        // Conservative bound on the overrun past the deadline: a full read (READ_CAP_MS), the 1.5 s liveness probe, the 500 ms mirror refresh.
+        expect(WAIT_MAX_MS + READ_CAP_MS + 1500 + 500).toBeLessThanOrEqual(60000);
     });
 });

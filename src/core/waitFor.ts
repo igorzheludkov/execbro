@@ -9,6 +9,8 @@ import type { ScreenText } from "./textSnapshot.js";
 export const POLL_GAP_MS = 250;
 export const READ_CAP_MS = 3000;
 export const READ_FLOOR_MS = 200;
+/** Max timeoutMs. Below 60000 because MCP SDK clients time a request out at 60 s by default, and a timed-out wait runs a little past its deadline (last read, liveness probe, mirror refresh): at 60000 the client gave up before the timeout report arrived. */
+export const WAIT_MAX_MS = 55000;
 const SCREEN_LINES = 40;
 const NEAR_MAX = 3;
 

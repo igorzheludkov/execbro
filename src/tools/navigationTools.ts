@@ -5,7 +5,7 @@ import { performNavigation } from "../core/navigate.js";
 import { nativeAppFor, resolveConnectedAppByDevice } from "../core/connection.js";
 import { nativeNavigate } from "../core/nativeApp.js";
 import { readScreenText } from "../core/textSnapshot.js";
-import { pollUntil, formatWaitReport, inFlightRequests, type WaitConditions, type InFlight } from "../core/waitFor.js";
+import { WAIT_MAX_MS, pollUntil, formatWaitReport, inFlightRequests, type WaitConditions, type InFlight } from "../core/waitFor.js";
 import { withDeadline } from "../core/networkIdle.js";
 import { refreshMirror } from "../core/sdkMirrorPoller.js";
 import { networkBuffers, getEpoch } from "../core/state.js";
@@ -100,7 +100,7 @@ export function registerNavigationTools(server: McpServer): void {
                 testID: z.string().optional().describe("testID of an element to wait for."),
                 route: z.string().optional().describe("Current route name (the focused screen's name, e.g. \"Checkout\"), not an Expo Router path."),
                 gone: z.boolean().optional().describe("Wait for text and testID to be absent instead."),
-                timeoutMs: z.number().int().min(100).max(60000).optional().describe("Default 10000, max 60000."),
+                timeoutMs: z.number().int().min(100).max(WAIT_MAX_MS).optional().describe(`Default 10000, max ${WAIT_MAX_MS}.`),
                 device: z.string().optional().describe("Target device name (substring match)."),
             },
         },
